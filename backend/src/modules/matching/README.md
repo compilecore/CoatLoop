@@ -204,22 +204,59 @@ npm run build
 
 ---
 
-## 8. Integration Contract & Future AWS Persistence
+## 8. Phase 5A — Service Layer, Repository Pattern & Handlers
 
-Person 3's `ComposerRepository` (`backend/src/modules/composer/types.ts`) expects `getActiveAssignment(roomId, giverId)` backed by `PK = ROOM#<roomId>`, `SK = ASSIGN#GIVER#<giverId>`, with cards stored at `SK = CARD#<assignmentId>`.
+Architecture:
 
-When wiring `repairDraw()` into DynamoDB in future integration phases, the returned repair plan **must be committed atomically** after verifying:
-- Room phase is still `DRAWN`.
-- Room `version` matches the snapshot read before computing the repair (optimistic concurrency).
-- Active membership and exclusion state have not changed.
-- Existing assignment IDs match the snapshot.
-- Relevant card versions and sealing state (`DRAFT` vs `SEALED`) have not changed concurrently.
+```text
+API Handler (saveExclusions / startDraw / getMyDraw / repairAssignments)
+    -> MatchingService (auth, roles, lifecycle, IDs, atomic commands)
+        -> Pure Algorithms (createDraw / repairDraw / validateDraw / toRepairSummary)
+        -> MatchingRepository interface (AWS-independent)
+            -> InMemoryMatchingRepository (current local/test adapter)
+            -> DynamoDBMatchingRepository (future Phase 5B adapter)
+```
 
-A stale repair result must never be blindly persisted, and full assignment lists must never be returned to browsers or logged.
+Added directories under `backend/src/modules/matching/`:
+- `repositories/matchingRepository.ts` — Provisional contracts (`MatchingRoom`, `MatchingMember`, `AssignmentRecord`, `CardSnapshot`, `ActiveAssignmentView`), atomic command objects (`SaveExclusionsCommand`, `CommitDrawCommand`, `CommitRepairCommand`), and the `MatchingRepository` interface.
+- `repositories/inMemoryMatchingRepository.ts` — Room-scoped, defensive-copying in-memory adapter with synchronous validate-then-publish critical sections and separate test-only fixture helpers. *(Simulates DynamoDB semantics locally; never use as a production fallback.)*
+- `services/matchingService.ts` — Dependency-injected `MatchingService` enforcing `AuthContext`, host-only actions, lifecycle checks, privacy-safe DTOs, and trusted server-side `getActiveAssignment(roomId, giverId)`.
+- `handlers/` — Four thin callable handlers matching Person 3's `ApiResult` convention (`{ statusCode, body }`):
+  - `PUT /rooms/{id}/me/exclusions` → `saveExclusionsHandler`
+  - `POST /rooms/{id}/draw` → `startDrawHandler`
+  - `GET /rooms/{id}/me/draw` → `getMyDrawHandler`
+  - `POST /rooms/{id}/repair` → `repairAssignmentsHandler`
 
-Pending future tasks:
-- [ ] DynamoDB repository (`EXCL#`, `ASSIGN#GIVER#`, `ASSIGN#RECIPIENT#`) with atomic transactions
-- [ ] Real author-consent workflow and verification for `SEALED_CONSENT_REQUIRED`
-- [ ] Authenticated Lambda handlers & API Gateway routes (`PUT /rooms/{id}/me/exclusions`, `POST /rooms/{id}/draw`, `POST /rooms/{id}/repair`, `GET /rooms/{id}/me/draw`)
+### Future DynamoDB Mapping (`MemoryExchangeTable`)
+
+All records share partition key `PK = ROOM#<roomId>`:
+
+| Sort Key | Owner / Status | Mapped Operations |
+| --- | --- | --- |
+| `META` | Provisional (Person 1) | `getRoom`, conditional phase/version updates in `saveExclusionsConditional`, `commitDraw`, `commitRepair` |
+| `MEMBER#<userId>` | Provisional (Person 1) | `getMember`, roster snapshot reads, conditional `status = DROPPED` update in `commitRepair` |
+| `EXCL#<giverId>` | Person 2 | `saveExclusionsConditional` (conditional on room `phase = LOBBY` and `version`), snapshot reads |
+| `ASSIGN#GIVER#<giverId>` | Confirmed contract with Person 3 | `getActiveAssignment`, `commitDraw`, `commitRepair` (never issue both `Delete` and `Put` for the same key) |
+| `ASSIGN#RECIPIENT#<recipientId>` | Person 2 | `getIncomingAssignment`, `commitDraw`, `commitRepair` |
+| `CARD#<assignmentId>` | Confirmed contract with Person 3 | Read-only `ConditionCheck` on existence (`attribute_not_exists`), `status`, and `version` during `commitRepair` |
+
+### Conditional Write & Concurrency Rules (Phase 5B)
+
+- Combine conditions directly with writes inside `TransactWriteItems` where possible, and never emit multiple transaction actions targeting the same item.
+- `commitDraw`: assert `phase = LOBBY`, `version = expectedRoomVersion`, active member list unchanged, exclusions unchanged; write all outgoing + incoming assignments and flip `phase = DRAWN`.
+- `commitRepair`: assert `phase = DRAWN`, `version = expectedRoomVersion`, `droppedUserId` is `ACTIVE`, active members/exclusions/assignment IDs match snapshot, and every `expectedCardState` matches existence/status/version; mark dropped member `DROPPED`; remove only `droppedUserId`'s outgoing/incoming keys; upsert final surviving assignments; never touch `CARD#` items.
+- **Person 3 composer contract:** `ComposerRepository.saveDraft` / `sealCard` must continue checking active `assignmentId` atomically so a stale draft cannot write after reassignment.
+- **Post-reveal note:** `getMyDraw` returns only the caller's own recipient in both `DRAWN` and `REVEALED`; incoming sender reveal is owned by Person 4.
+
+### Confirmed vs Provisional Contracts
+
+- **Confirmed (Person 3):** `ActiveAssignment` (`{ assignmentId, giverId, recipientId, recipientName, recipientWishlist }`), `getActiveAssignment(roomId, giverId)`, `SK = ASSIGN#GIVER#<giverId>`, `SK = CARD#<assignmentId>`, `CardRecord.status` (`'DRAFT' | 'SEALED'`).
+- **Provisional (pending Person 1 confirmation):** `MatchingRoom` (`META` shape), `MatchingMember` (`MEMBER#` shape, `wishlist: string | null`), `AuthContext` (`userId` from Cognito `sub`), room capacity alignment with `MAX_REPAIR_PARTICIPANTS = 12`.
+
+Pending Phase 5B tasks:
+- [ ] Implement `DynamoDBMatchingRepository` using `TransactWriteItems`
+- [ ] Wire Cognito JWT verification middleware (Person 1) to populate `AuthContext`
+- [ ] Wire Lambda / API Gateway routes for the four handlers
+- [ ] Implement real author-consent workflow for `SEALED_CONSENT_REQUIRED`
 - [ ] Align room capacity with `MAX_REPAIR_PARTICIPANTS = 12` (coordination with Person 1)
 - [ ] Connect `src/features/matching/` frontend components to live APIs
