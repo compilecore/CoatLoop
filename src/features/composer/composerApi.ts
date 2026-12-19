@@ -11,12 +11,19 @@ import {
 import { ALLOWED_PHOTO_TYPES, PHOTO_MAX_BYTES, LETTER_MAX_LENGTH, TITLE_MAX_LENGTH } from './prompts';
 
 /**
- * Flip USE_MOCK to false once Person 1's Cognito login and your API Gateway URL are live.
- * Set VITE_API_BASE_URL in `.env` (e.g. https://xxxx.execute-api.ap-south-1.amazonaws.com).
+ * Defaults to local mock mode so `npm run dev` works without AWS.
+ * To connect to your live API Gateway, create a `.env.local` file with:
+ *   VITE_USE_MOCK=false
+ *   VITE_API_BASE_URL=https://xxxx.execute-api.ap-south-1.amazonaws.com
+ *   VITE_DEV_USER_ID=alice   # temporary only before Person 1's Cognito login is wired
  */
-export const USE_MOCK = true;
+export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+const API_BASE_URL = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(
+  /\/+$/,
+  ''
+);
+const DEV_USER_ID = (import.meta.env.VITE_DEV_USER_ID as string | undefined) ?? '';
 
 /** Hook for Person 1's Cognito JWT token when USE_MOCK is false. */
 let authTokenProvider: () => Promise<string | null> = async () => null;
@@ -32,6 +39,8 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;
+  } else if (DEV_USER_ID) {
+    headers['x-dev-user-id'] = DEV_USER_ID;
   }
 
   const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });

@@ -1,52 +1,60 @@
 # Task 3 (Person 3) — AWS & Team Integration Guide
 
-## 1. Local preview (zero AWS needed)
-```bash
-npm install
-npm run dev      # Opens Gift Editor in localStorage mock mode
-npm test         # Runs Vitest checks for all completion criteria
-npm run build    # Verifies TypeScript + production bundle
+## Live AWS Resources (created)
+- **Region:** `ap-south-1` (Mumbai)
+- **Private S3 bucket:** `memory-exchange-media-2026-p3` (Block Public Access: ON, SSE-S3 encryption: ON, CORS configured for `localhost:5173` / `4173` — add your Amplify URL here once deployed)
+- **Shared DynamoDB table name:** `MemoryExchangeTable` (`PK` string partition key, `SK` string sort key)
+
+## Environment variables for the Lambda function
+```text
+TABLE_NAME=MemoryExchangeTable
+MEDIA_BUCKET_NAME=memory-exchange-media-2026-p3
 ```
 
-In mock mode (`USE_MOCK = true` in `src/features/composer/composerApi.ts`):
-- Drafts persist in `localStorage` so refreshing restores your draft.
-- Naming any photo with `fail` (e.g. `fail.jpg`) simulates an upload failure so you can verify **Retry** and **Remove** preserve your letter text.
+## IAM permissions needed by the Lambda execution role
+- `s3:PutObject`, `s3:HeadObject`, `s3:GetObject` on `arn:aws:s3:::memory-exchange-media-2026-p3/*`
+- `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on `MemoryExchangeTable`
 
-## 2. Connecting to the team's real AWS backend
-1. Add this private S3 bucket resource to your shared SAM `template.yaml`:
-   ```yaml
-   KeepsakeMediaBucket:
-     Type: AWS::S3::Bucket
-     Properties:
-       PublicAccessBlockConfiguration:
-         BlockPublicAcls: true
-         BlockPublicPolicy: true
-         IgnorePublicAcls: true
-         RestrictPublicBuckets: true
-       BucketEncryption:
-         ServerSideEncryptionConfiguration:
-           - ServerSideEncryptionByDefault:
-               SSEAlgorithm: AES256
-       CorsConfiguration:
-         CorsRules:
-           - AllowedOrigins:
-               - http://localhost:5173
-               - https://YOUR_AMPLIFY_DOMAIN
-             AllowedMethods: [PUT, GET]
-             AllowedHeaders: ["*"]
-             MaxAge: 300
-   ```
-2. Grant the Lambda execution role only:
-   - `s3:PutObject`, `s3:HeadObject`, `s3:GetObject` on `!Sub "${KeepsakeMediaBucket.Arn}/*"`
-   - `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on your shared `MemoryExchangeTable`.
-3. Implement the two small interfaces in `backend/src/modules/composer/types.ts`:
-   - `ComposerRepository` (DynamoDB `PK = ROOM#<roomId>`, `SK = CARD#<assignmentId>`, using `ConditionExpression` on `version` and `status`).
-   - `MediaStorage` (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner` for `PutObject`, `HeadObject`, and optional preview `GetObject`).
-4. In `src/features/composer/composerApi.ts`:
-   - Set `USE_MOCK = false`.
-   - Set `VITE_API_BASE_URL` in `.env` to your API Gateway URL.
-   - Call `setAuthTokenProvider(() => getCognitoJwt())` once Person 1's sign-in is ready.
+## Plugging into the shared Lambda
+Call `handleComposerEvent(event)` from `backend/src/modules/composer/lambdaRouter.ts`.
+It handles all 4 routes and returns `null` for non-composer paths:
+- `GET  /rooms/{id}/me/draft`
+- `PUT  /rooms/{id}/me/draft`
+- `POST /rooms/{id}/me/upload`
+- `POST /rooms/{id}/me/seal`
 
-## 3. Contracts with teammates
-- **From Person 2 (`matching`):** `ASSIGN#GIVER#<userId>` returns `{ assignmentId, giverId, recipientId, recipientName, recipientWishlist }`.
-- **To Person 4 (`reveal`):** Sealed records at `PK = ROOM#<roomId>`, `SK = CARD#<assignmentId>` contain `{ title, letter, photoKey, photoMime, audioKey, audioMime, status: "SEALED", sealedAt, version }`.
+## Switching the frontend off mock mode
+In `src/features/composer/composerApi.ts`:
+1. Set `USE_MOCK = false`.
+2. Add `VITE_API_BASE_URL=https://<your-api-id>.execute-api.ap-south-1.amazonaws.com` in `.env`.
+3. Call `setAuthTokenProvider(() => getCognitoJwt())` once Person 1's sign-in is wired up.
+
+## Contracts with teammates
+- **From Person 2 (`matching`):** `PK = ROOM#<roomId>`, `SK = ASSIGN#GIVER#<userId>` with `{ assignmentId, giverId, recipientId, recipientName?, recipientWishlist?, status: "ACTIVE" }`.
+- **To Person 4 (`reveal`):** `PK = ROOM#<roomId>`, `SK = CARD#<assignmentId>` with `{ title, letter, photoKey, photoMime, audioKey, audioMime, status: "SEALED", sealedAt, version }`.
+
+## SAM S3 snippet (for `template.yaml` reference)
+```yaml
+KeepsakeMediaBucket:
+  Type: AWS::S3::Bucket
+  Properties:
+    BucketName: memory-exchange-media-2026-p3
+    PublicAccessBlockConfiguration:
+      BlockPublicAcls: true
+      BlockPublicPolicy: true
+      IgnorePublicAcls: true
+      RestrictPublicBuckets: true
+    BucketEncryption:
+      ServerSideEncryptionConfiguration:
+        - ServerSideEncryptionByDefault:
+            SSEAlgorithm: AES256
+    CorsConfiguration:
+      CorsRules:
+        - AllowedOrigins:
+            - http://localhost:5173
+            - http://localhost:4173
+            - https://YOUR_AMPLIFY_DOMAIN
+          AllowedMethods: [PUT, GET]
+          AllowedHeaders: ["*"]
+          MaxAge: 300
+```
