@@ -47,6 +47,7 @@ export type {
   CommitDrawCommand,
   CommitRepairCommand,
   ExpectedCardState,
+  ExpectedExistingAssignment,
   MatchingMember,
   MatchingRepository,
   MatchingRoom,
@@ -55,6 +56,38 @@ export type {
   SaveExclusionsCommand,
 } from './repositories/matchingRepository';
 export { InMemoryMatchingRepository } from './repositories/inMemoryMatchingRepository';
+export {
+  DEFAULT_AWS_REGION,
+  DYNAMODB_MAX_TRANSACTION_ITEMS,
+  DynamoDBMatchingRepository,
+  MatchingRepositoryError,
+  assertValidTransactionItems,
+  createDynamoMatchingRepositoryFromEnv,
+} from './repositories/dynamoMatchingRepository';
+export type {
+  DynamoDBMatchingRepositoryOptions,
+  MatchingRepositoryErrorKind,
+} from './repositories/dynamoMatchingRepository';
+export {
+  ROOM_META_SK,
+  buildIncomingAssignmentItem,
+  buildOutgoingAssignmentItem,
+  cardSortKey,
+  exclusionsSortKey,
+  incomingAssignmentSortKey,
+  mapDynamoAssignment,
+  mapDynamoCardSnapshot,
+  mapDynamoExclusions,
+  mapDynamoMember,
+  mapDynamoRoom,
+  memberSortKey,
+  normalizeWishlist,
+  outgoingAssignmentSortKey,
+  roomPartitionKey,
+} from './repositories/dynamoMappers';
+
+export { handleMatchingEvent } from './lambdaRouter';
+export type { HttpApiEvent, HttpApiResponse } from './lambdaRouter';
 
 export { MatchingService } from './services/matchingService';
 export type {
