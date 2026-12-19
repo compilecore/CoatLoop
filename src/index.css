@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-serif: "Fraunces", Georgia, serif;
+  --font-hand: "Caveat", "Segoe Script", cursive;
+
+  --color-cream: #fbf7f0;
+  --color-paper: #fffdf9;
+  --color-ink: #2b2118;
+  --color-muted: #6f5e4f;
+  --color-pine: #214e3d;
+  --color-pine-dark: #183a2d;
+  --color-berry: #8f2d34;
+  --color-gold: #c29b4a;
+  --color-line: #e7ddd0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-image: radial-gradient(circle at top right, #f3e8d6 0%, transparent 45%),
+    radial-gradient(circle at bottom left, #e9efe9 0%, transparent 40%);
+  min-height: 100vh;
+}
