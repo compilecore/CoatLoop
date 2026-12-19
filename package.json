@@ -6,11 +6,16 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:lambda": "esbuild backend/src/modules/composer/lambdaEntry.ts --bundle --platform=node --target=node22 --format=esm --external:@aws-sdk/* --outfile=lambda-dist/index.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1194.0",
+    "@aws-sdk/client-s3": "^3.1194.0",
+    "@aws-sdk/lib-dynamodb": "^3.1194.0",
+    "@aws-sdk/s3-request-presigner": "^3.1194.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
