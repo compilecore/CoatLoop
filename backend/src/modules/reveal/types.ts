@@ -1,0 +1,56 @@
+
+export interface RevealAssignment {
+  assignmentId: string;
+  giverId: string;
+  recipientId: string;
+}
+
+export interface RevealCard {
+  assignmentId: string;
+  roomId: string;
+  giverId: string;
+  recipientId: string;
+  title: string;
+  letter: string;
+  photoKey: string | null;
+  photoMime: string | null;
+  audioKey: string | null;
+  audioMime: string | null;
+  status: "DRAFT" | "SEALED";
+  sealedAt: string | null;
+}
+
+export interface OpeningRecord {
+  recipientId: string;
+  assignmentId: string;
+  openedAt: string;
+}
+
+export interface SenderProfile {
+  userId: string;
+  displayName: string;
+}
+
+export interface RevealRepository {
+  getRecipientAssignment(roomId: string, recipientId: string): Promise<RevealAssignment | null>;
+  getCard(roomId: string, assignmentId: string): Promise<RevealCard | null>;
+  getOpening(roomId: string, recipientId: string): Promise<OpeningRecord | null>;
+  putOpeningIfAbsent(roomId: string, record: OpeningRecord): Promise<boolean>;
+  getRoomPhase(roomId: string): Promise<string>;
+  getSenderProfile(giverId: string): Promise<SenderProfile | null>;
+}
+
+export interface RevealStorage {
+  createPresignedGetUrl(objectKey: string, expiresInSeconds: number): Promise<string>;
+}
+
+export interface RevealDeps {
+  repo: RevealRepository;
+  storage: RevealStorage;
+  now?: () => Date;
+}
+
+export interface ApiResult<T = Record<string, unknown>> {
+  statusCode: number;
+  body: T;
+}
