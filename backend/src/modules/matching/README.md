@@ -1,24 +1,23 @@
-# Matching Module (Person 2 — Phases 1 & 2)
+# Matching Module (Person 2 — Phases 1, 2 & 3)
 
-Pure TypeScript Secret Santa matching engine for **The Memory Exchange**.
-This module contains the bipartite graph builder, Fisher-Yates randomisation
-utility, Kuhn's DFS augmenting-path matcher, and independent draw validator.
+Pure TypeScript Secret Santa matching and dropout-repair engine for **The Memory Exchange**.
 
-AWS Lambda handlers, DynamoDB persistence, API Gateway routes, and minimum-
-disruption dropout repair (bitmask DP) are intentionally deferred to Phase 3.
+- **Phases 1 & 2:** Bipartite graph builder, Fisher-Yates randomisation utility, Kuhn's DFS augmenting-path initial matcher, and independent draw validator.
+- **Phase 3:** Minimum-disruption dropout repair using a `0 / 1 / Infinity` cost matrix, memoized bitmask dynamic programming, sealed-card protection, two-stage feasibility check, and assignment ID lifecycle management.
+
+AWS Lambda handlers, DynamoDB persistence, API Gateway routes, authentication, and real consent collection are intentionally deferred to later integration phases.
 
 ---
 
 ## 1. Module Responsibility
 
-- Validate room rosters and directed exclusion rules.
+- Validate room rosters, directed exclusion rules, and pre-dropout assignment snapshots.
 - Build a directed bipartite graph over `ACTIVE` participants.
-- Generate a valid perfect matching where every active participant gives and
-  receives exactly one gift with no self-matches or exclusion violations.
-- Independently validate generated assignments without exposing pairings in
-  error messages or logs.
-- Remain completely decoupled from React, AWS, DynamoDB, HTTP, auth, and
-  Person 3's gift composer.
+- Generate a valid initial perfect matching (`createDraw`) with no room-size cap.
+- Repair assignments after a participant drops out (`repairDraw`) while **minimising the number of surviving givers whose recipient changes**.
+- Protect unaffected sealed assignments and detect when author consent is required.
+- Manage stable `assignmentId` lifecycles so old drafts/sealed cards never transfer to a new recipient.
+- Remain completely decoupled from React, AWS, DynamoDB, HTTP, auth, and Person 3's gift composer.
 
 ---
 
@@ -27,252 +26,200 @@ disruption dropout repair (bitmask DP) are intentionally deferred to Phase 3.
 ```text
 backend/src/modules/matching/
 ├── algorithms/
-│   ├── buildGraph.ts      # Validates inputs and constructs bipartite adjacency lists
-│   ├── shuffle.ts         # Unbiased Fisher-Yates shuffle + Node CSPRNG default
-│   ├── createDraw.ts      # Kuhn's DFS augmenting-path matching algorithm
-│   └── validateDraw.ts    # Independent invariant checker for assignment pairs
+│   ├── buildGraph.ts        # Phase 2: validates inputs and builds bipartite adjacency lists
+│   ├── shuffle.ts           # Phase 2: unbiased Fisher-Yates shuffle + Node CSPRNG default
+│   ├── createDraw.ts        # Phase 2: Kuhn's DFS augmenting-path initial matching
+│   ├── validateDraw.ts      # Phase 2: independent invariant checker
+│   ├── buildCostMatrix.ts   # Phase 3: deterministic 0 / 1 / Infinity cost matrix builder
+│   ├── minCostMatching.ts   # Phase 3: memoized bitmask DP minimum-cost perfect matching
+│   └── repairDraw.ts        # Phase 3: dropout repair orchestration, consent check & ID lifecycle
 ├── tests/
 │   ├── buildGraph.test.ts
 │   ├── createDraw.test.ts
-│   └── validateDraw.test.ts
-├── types.ts               # Minimal domain types and discriminated unions
-├── index.ts               # Public module barrel export
+│   ├── validateDraw.test.ts
+│   ├── buildCostMatrix.test.ts
+│   ├── minCostMatching.test.ts
+│   ├── repairDraw.test.ts
+│   └── repairOptimality.test.ts
+├── types.ts                 # Domain types, error codes, MAX_REPAIR_PARTICIPANTS
+├── index.ts                 # Public module barrel export
 └── README.md
 ```
 
-Frontend mock screens live separately under `src/features/matching/` and do **not**
-import from this backend module.
+Frontend mock screens live separately under `src/features/matching/` and do **not** import from this backend module.
 
 ---
 
 ## 3. Public Function Signatures
 
 ```ts
-buildGraph(
-  members: readonly Member[],
-  exclusions?: Exclusions
-): BuildGraphResult
-
-shuffle<T>(
-  items: readonly T[],
-  randomInt?: RandomIntFn
-): T[]
-
+// Phase 2
+buildGraph(members: readonly Member[], exclusions?: Exclusions): BuildGraphResult
+shuffle<T>(items: readonly T[], randomInt?: RandomIntFn): T[]
 defaultRandomInt(maxExclusive: number): number
-
-createDraw(
-  members: readonly Member[],
-  exclusions?: Exclusions,
-  options?: DrawOptions
-): DrawResult
-
-validateDraw(
-  members: readonly Member[],
-  exclusions: Exclusions,
-  assignments: readonly AssignmentPair[]
-): ValidationResult
-
+createDraw(members: readonly Member[], exclusions?: Exclusions, options?: DrawOptions): DrawResult
+validateDraw(members: readonly Member[], exclusions: Exclusions, assignments: readonly AssignmentPair[]): ValidationResult
 isValidMemberId(value: unknown): value is UserId
+
+// Phase 3
+buildCostMatrix(
+  graph: MatchingGraph,
+  previousRecipientByGiver: ReadonlyMap<UserId, UserId>,
+  protectedGivers: ReadonlySet<UserId>
+): CostMatrixResult
+
+solveMinCostMatching(matrix: readonly (readonly number[])[]): MinCostMatchingResult
+
+repairDraw(input: RepairInput, options?: RepairOptions): RepairResult
+
+toRepairSummary(result: RepairSuccess): RepairSummary
 ```
 
 ---
 
-## 4. Input & Output Examples
+## 4. Phase 2 — Initial Matching (`createDraw`)
 
-Using fake participant IDs:
-
-```ts
-import { createDraw, type Exclusions, type Member } from './index';
-
-const members: Member[] = [
-  { userId: 'u-1', status: 'ACTIVE' },
-  { userId: 'u-2', status: 'ACTIVE' },
-  { userId: 'u-3', status: 'ACTIVE' },
-];
-
-const exclusions: Exclusions = new Map([
-  ['u-3', new Set(['u-1'])], // u-3 cannot draw u-1
-]);
-
-const result = createDraw(members, exclusions);
-```
-
-Success result:
-
-```ts
-{
-  success: true,
-  assignments: [
-    { giverId: 'u-1', recipientId: 'u-3' },
-    { giverId: 'u-2', recipientId: 'u-1' },
-    { giverId: 'u-3', recipientId: 'u-2' },
-  ],
-}
-```
-
-Failure result (never includes partial assignments):
-
-```ts
-{
-  success: false,
-  code: 'NO_VALID_MATCHING',
-  message: 'No valid Secret Santa matching exists with the current exclusions.',
-}
-```
-
-Error codes:
-- `INVALID_MEMBER_ID` — empty, whitespace-padded, or control-character ID
-- `DUPLICATE_MEMBER_ID` — repeated ID across active/dropped roster
-- `INSUFFICIENT_MEMBERS` — fewer than 2 `ACTIVE` participants
-- `INVALID_EXCLUSION` — exclusion references an unknown giver or target ID
-- `NO_VALID_MATCHING` — no perfect matching satisfies the exclusions
+- With `n` active participants, construct a directed bipartite graph (givers on the left, recipients on the right).
+- Edge `i -> j` exists iff both are `ACTIVE`, `i !== j`, and `j` is not excluded by `i`.
+- Exclusions are **directed**: if `A` excludes `B`, `B` may still draw `A`.
+- Unknown exclusion IDs are rejected with `INVALID_EXCLUSION`; known `DROPPED` members referenced in exclusions are ignored for active matching; self-exclusions are ignored.
+- Reciprocal pairings (`A -> B` and `B -> A`) are allowed; no single-cycle requirement.
+- `createDraw()` uses Kuhn's augmenting-path DFS after Fisher-Yates shuffling giver order and candidate lists (defaulting to `node:crypto`'s `randomInt`).
+  - Note: randomising traversal order does **not** guarantee a uniform distribution over all possible perfect matchings.
+- `createDraw()` imposes **no** maximum room size.
 
 ---
 
-## 5. Directed Exclusion Semantics
+## 5. Phase 3 — Minimum-Disruption Dropout Repair (`repairDraw`)
 
-Exclusions are **directed** (`ReadonlyMap<UserId, ReadonlySet<UserId>>`):
+### Problem Statement
 
-- If `A` excludes `B`, `A` cannot draw `B`.
-- `B` **can** still draw `A` unless `B` explicitly excludes `A`.
-- Self-exclusions (`A -> A`) are redundant and safely ignored.
-- Duplicate entries are deduplicated via `Set`.
-- Exclusions referencing known `DROPPED` members are ignored during active matching.
-- Unknown IDs (not present in `members`) are explicitly rejected with `INVALID_EXCLUSION`
-  so stale or corrupted data is caught early.
-- Reciprocal pairings (`A -> B` and `B -> A`) are permitted; there is no single-cycle constraint.
+A room in `DRAWN` phase loses an active participant `B`. We must remove `B` as both giver and recipient and produce a new valid matching over the surviving `n` participants that **minimises the number of surviving givers whose recipient changes**.
 
-Note: `createDraw()` imposes **no** maximum room size. The future 12-member cap
-applies only to the Phase 3 bitmask DP dropout-repair algorithm.
+### Why not redraw? Why not direct splice?
 
----
+- **Full redraw (`createDraw`)** discards existing pairings and may force many participants who already started or sealed gifts to rewrite them.
+- **Direct predecessor-successor splice** (`pred(B) -> succ(B)`) works for a simple cycle with no conflicting exclusions (Scenario 1), **but fails** when:
+  - `pred(B)` excludes `succ(B)` (Scenario 2), or
+  - `B` belongs to a reciprocal pair `A <-> B`, where splicing would give `A -> A` (Scenario 3).
 
-## 6. Bipartite Matching Explanation
+### Cost Matrix Formulation
 
-With `n` active participants, model each person twice:
+`buildCostMatrix()` sorts surviving participant IDs deterministically (code-unit order) so rows (givers) and columns (recipients) share one axis:
 
-- Left partition: **givers**
-- Right partition: **recipients**
+| Cost | Condition |
+| --- | --- |
+| `0` | Valid edge and `recipient === previousRecipient` (unchanged) |
+| `1` | Valid edge and `recipient !== previousRecipient` (changed) |
+| `Infinity` | Self-assignment, directed exclusion violation, ineligible recipient, or changing a protected `SEALED` assignment |
 
-A directed edge `i -> j` exists iff both `i` and `j` are `ACTIVE`, `i !== j`,
-and `j` is not excluded by `i`.
+If a protected giver's previous recipient dropped out, their entire row is `Infinity`, naturally making Stage 1 infeasible without arbitrary large penalty constants.
 
-A valid Secret Santa draw is a **perfect matching**: every giver has degree 1
-and every recipient has degree 1 in the selected edge set.
+### Bitmask DP Recurrence & Memoization
 
-### Randomisation Caveat
+Let `n` be the number of surviving participants (`n <= MAX_REPAIR_PARTICIPANTS = 12`).
 
-`createDraw()` uses an unbiased Fisher-Yates shuffle (defaulting to
-`node:crypto`'s `randomInt`) on both giver order and each giver's candidate list.
-This avoids naive `sort(() => Math.random() - 0.5)` bias, **but** randomising
-traversal order in Kuhn's DFS does **not** guarantee a uniform distribution over
-all possible perfect matchings of a constrained graph.
+- State: `dp(giverIndex, mask)` = minimum change cost to assign givers `giverIndex..n-1` using recipients whose bit is **0** in `mask`.
+- Invariant: every transition assigns one previously unused recipient bit, so `giverIndex === popcount(mask)`. Memoization and choice tables are indexed solely by `mask` (`Float64Array(2^n)` and `Int16Array(2^n)`).
+- Base case: `giverIndex === n` returns `0` if `mask === (1 << n) - 1`, else `Infinity`.
+- Transition:
+  ```text
+  dp(i, mask) = min over j where (mask & (1 << j)) === 0 and cost[i][j] < Infinity:
+                  cost[i][j] + dp(i + 1, mask | (1 << j))
+  ```
+- Why memoization works: different partial assignments of givers `0..i-1` that consume the same subset of recipients share the exact same remaining subproblem for `i..n-1`.
+- Deterministic tie-breaking: scan `j = 0..n-1` and update best only on strict `<`.
+- Reconstruction: follow `choice[mask]` starting from `giverIndex = 0, mask = 0`, validating the result with `validateDraw()` and checking `changedCount === minCost` before generating any IDs.
 
----
+### Worked Example (Scenario 2 — 4 Survivors)
 
-## 7. Worked Augmenting-Path Example
+Initial cycle: `A -> B`, `B -> C`, `C -> D`, `D -> E`, `E -> A`.  
+`B` drops out. `A` excludes `C`. `C -> D` is `SEALED`.
 
-Members: `A`, `B`, `C`  
-Exclusions: `C` excludes `A`.
+Cost matrix (`A, C, D, E`):
 
-Graph adjacency lists:
-- `A -> [B, C]`
-- `B -> [A, C]`
-- `C -> [B]`
+| Giver \ Recip | A | C | D | E |
+| --- | --- | --- | --- | --- |
+| **A** | ∞ | ∞ | 1 | 1 |
+| **C** *(sealed → D)* | ∞ | ∞ | **0** | ∞ |
+| **D** *(was E)* | 1 | 1 | ∞ | 0 |
+| **E** *(was A)* | **0** | 1 | 1 | ∞ |
 
-With fixed traversal order `A, B, C` (and candidate order as written above):
+Optimal matching: `A -> E` (1), `C -> D` (0, locked), `D -> C` (1), `E -> A` (0) → **`minimumCost = 2`**, `preservedCount = 2`, `changedCount = 2`.
 
-1. Match `A`: tries `B` (free) -> assigns `A -> B`.
-2. Match `B`: tries `A` (free) -> assigns `B -> A`.
-3. Match `C` (fresh `visited = {}`):
-   - Tries `B`: marks `visited = {B}`. `B` is currently owned by `A`.
-   - Recurse to relocate `A`:
-     - `A` tries `B` -> skipped (already in `visited`).
-     - `A` tries `C` -> marks `visited = {B, C}`. `C` is free!
-     - Assign `A -> C`, return `true`.
-   - Back at `C`: reassign `C -> B`, return `true`.
+### Sealed Gift Protection & Two-Stage Feasibility Check
 
-A naive greedy matcher fails at step 3, whereas Kuhn's DFS discovers the
-augmenting path `C -> B -> A -> C` and produces the valid matching:
+- **Case A (unaffected `SEALED`, both survive):** locked (`Infinity` for any other recipient); preserves `assignmentId` and `cardStatus`.
+- **Case B (recipient of a `SEALED` card drops out):** locked row becomes all `Infinity`, so Stage 1 fails.
+- **Case C (author of a `SEALED` card drops out):** outgoing assignment is excluded from optimisation and listed in `removedAssignmentIds`. Its card remains private and detached *(product assumption requiring team alignment)*.
 
-- `A -> C`
-- `B -> A`
-- `C -> B`
+Two-stage check:
+1. **Stage 1:** Solve bitmask DP with all surviving `SEALED` assignments locked.
+2. **Stage 2 (diagnostic only):** If Stage 1 is infeasible, check relaxed feasibility with `createDraw()` (still respecting membership and directed exclusions).
+   - Feasible relaxed → return `SEALED_CONSENT_REQUIRED`.
+   - Infeasible relaxed → return `NO_VALID_REPAIR`.
+   - The diagnostic matching is never returned, persisted, logged, or assigned IDs.
 
----
+### Assignment ID Lifecycle
 
-## 8. Complexity Analysis
+Generated **only** after an optimal valid solution is verified:
+- **Unchanged giver:** retains existing `assignmentId` and `cardStatus`.
+- **Changed giver:** mints a new unique `assignmentId` (bounded retry on collision, failing with `ASSIGNMENT_ID_COLLISION`), sets `cardStatus: 'NONE'`, records old ID in `supersededAssignmentIds` and new ID in `newAssignmentIds`. Old card contents never transfer.
+- **Dropped giver:** outgoing ID recorded in `removedAssignmentIds`.
 
-For `n = |V|` active participants and `E <= n(n - 1)` valid directed edges:
-
-- **Graph construction (`buildGraph`)**: `O(n^2)` time, `O(n^2)` space.
-- **Matching (`createDraw`)**: `O(V * E)` worst-case time, which is `O(n^3)`
-  for a dense bipartite graph.
-- **Overall space**: `O(n^2)`, dominated by adjacency lists.
-- **Validation (`validateDraw`)**: `O(n^2)` time (reuses graph validation) and
-  `O(n^2)` space.
+Use `toRepairSummary(result)` to expose only aggregate counts (`{ preservedCount, changedCount, requiresConsent }`) to hosts or browsers.
 
 ---
 
-## 9. Running Tests
+## 6. Complexity & Supported Limits
 
-From the repository root (`CoatLoop/`):
+| Function | Worst-case Time | Space |
+| --- | --- | --- |
+| `buildGraph` | `O(n²)` | `O(n²)` |
+| `createDraw` (Kuhn's DFS) | `O(V · E)` = `O(n³)` dense | `O(n²)` |
+| `validateDraw` | `O(n²)` | `O(n²)` |
+| `buildCostMatrix` | `O(n²)` | `O(n²)` |
+| `solveMinCostMatching` (Bitmask DP) | `O(n · 2^n)` | `O(2^n + n²)` (plus `O(n)` recursion stack) |
+
+- `MAX_REPAIR_PARTICIPANTS = 12` caps the exponential DP solver (checked **before** allocating arrays or bit shifts, returning `ROOM_SIZE_EXCEEDED`).
+- Person 1 must align maximum room size with `MAX_REPAIR_PARTICIPANTS` if dropout repair is guaranteed for every room.
+- Measured runtime (dense graphs, Node `v22.17.0`, Intel Core i5-13420H): ~0.05 ms (`n=4`), ~0.09 ms (`n=6, 8`), ~0.20 ms (`n=10`), ~1.06 ms (`n=12`).
+
+---
+
+## 7. Running Tests
+
+From `CoatLoop/`:
 
 ```bash
-# Run only matching tests
+# Run only matching tests (Phases 2 & 3)
 npx vitest run backend/src/modules/matching
 
 # Run the entire test suite
 npm test
 
-# Type-check and build frontend + backend
+# Type-check frontend + backend and build
 npm run build
 ```
 
 ---
 
-## 10. Integration Contract with Person 3 (`composer`)
+## 8. Integration Contract & Future AWS Persistence
 
-Person 3's `ComposerRepository` (`backend/src/modules/composer/types.ts`) expects:
+Person 3's `ComposerRepository` (`backend/src/modules/composer/types.ts`) expects `getActiveAssignment(roomId, giverId)` backed by `PK = ROOM#<roomId>`, `SK = ASSIGN#GIVER#<giverId>`, with cards stored at `SK = CARD#<assignmentId>`.
 
-```ts
-export interface ActiveAssignment {
-  assignmentId: string;
-  giverId: string;
-  recipientId: string;
-  recipientName: string;
-  recipientWishlist: string | null;
-}
+When wiring `repairDraw()` into DynamoDB in future integration phases, the returned repair plan **must be committed atomically** after verifying:
+- Room phase is still `DRAWN`.
+- Room `version` matches the snapshot read before computing the repair (optimistic concurrency).
+- Active membership and exclusion state have not changed.
+- Existing assignment IDs match the snapshot.
+- Relevant card versions and sealing state (`DRAFT` vs `SEALED`) have not changed concurrently.
 
-getActiveAssignment(
-  roomId: string,
-  giverId: string
-): Promise<ActiveAssignment | null>;
-```
+A stale repair result must never be blindly persisted, and full assignment lists must never be returned to browsers or logged.
 
-Key persistence rules for Phase 3:
-- Shared table: `MemoryExchangeTable` with `PK = ROOM#<roomId>`.
-- Assignment lookup key: `SK = ASSIGN#GIVER#<giverId>` (plus reverse index `SK = ASSIGN#RECIPIENT#<recipientId>`).
-- Exclusions key: `SK = EXCL#<giverId>`.
-- Person 3 ties card records to `SK = CARD#<assignmentId>`.
-- Pure matching returns `{ giverId, recipientId }` only; the Phase 3 service layer
-  attaches `assignmentId`, `recipientName`, and `recipientWishlist`.
-- Unchanged pairings **must** keep their existing `assignmentId` during repair;
-  changed pairings **must** receive a **new** `assignmentId` so old drafts or
-  sealed gifts never transfer to a new recipient.
-
----
-
-## 11. Pending Phase 3 & AWS Integration Tasks
-
-- [ ] Minimum-disruption dropout repair (bitmask DP for rooms up to 12 active members)
-- [ ] Sealed-card protection and reassignment consent handling
-- [ ] DynamoDB repository (`EXCL#`, `ASSIGN#GIVER#`, `ASSIGN#RECIPIENT#`) with atomic transactions and conditional room version checks
-- [ ] Enriched `getActiveAssignment` lookup joining member name and wishlist
-- [ ] Authenticated Lambda handlers & API Gateway routes:
-  - `PUT /rooms/{id}/me/exclusions`
-  - `POST /rooms/{id}/draw` (host-only)
-  - `POST /rooms/{id}/repair` (host-only)
-  - `GET /rooms/{id}/me/draw` (caller's own assignment only)
-- [ ] Wire `src/features/matching/` components to live APIs (removing mock data)
-- [ ] Ensure no complete assignment list is ever returned to browsers or logged
+Pending future tasks:
+- [ ] DynamoDB repository (`EXCL#`, `ASSIGN#GIVER#`, `ASSIGN#RECIPIENT#`) with atomic transactions
+- [ ] Real author-consent workflow and verification for `SEALED_CONSENT_REQUIRED`
+- [ ] Authenticated Lambda handlers & API Gateway routes (`PUT /rooms/{id}/me/exclusions`, `POST /rooms/{id}/draw`, `POST /rooms/{id}/repair`, `GET /rooms/{id}/me/draw`)
+- [ ] Align room capacity with `MAX_REPAIR_PARTICIPANTS = 12` (coordination with Person 1)
+- [ ] Connect `src/features/matching/` frontend components to live APIs
