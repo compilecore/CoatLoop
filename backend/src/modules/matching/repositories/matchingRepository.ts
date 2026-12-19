@@ -33,6 +33,10 @@ export interface AssignmentRecord {
   readonly giverId: UserId;
   readonly recipientId: UserId;
   readonly reassigned: boolean;
+  /** Optional denormalized recipient display name for Person 3's composer lookup. */
+  readonly recipientName?: string;
+  /** Optional denormalized normalized wishlist string for Person 3's composer lookup. */
+  readonly recipientWishlist?: string | null;
 }
 
 /**
@@ -111,10 +115,17 @@ export interface CommitDrawCommand {
   readonly expectedRoomPhase: 'LOBBY';
   readonly expectedRoomVersion: number;
   readonly nextRoomVersion: number;
+  readonly expectedMemberCount?: number;
   readonly expectedActiveMemberIds: readonly UserId[];
   readonly expectedExclusions: Exclusions;
   readonly assignments: readonly AssignmentRecord[];
   readonly drawnAt: string;
+}
+
+export interface ExpectedExistingAssignment {
+  readonly assignmentId: string;
+  readonly giverId: UserId;
+  readonly recipientId: UserId;
 }
 
 /**
@@ -138,9 +149,11 @@ export interface CommitRepairCommand {
   readonly expectedRoomPhase: 'DRAWN';
   readonly expectedRoomVersion: number;
   readonly nextRoomVersion: number;
+  readonly expectedMemberCount?: number;
   readonly expectedActiveMemberIds: readonly UserId[];
   readonly expectedExclusions: Exclusions;
   readonly expectedAssignmentIds: readonly string[];
+  readonly expectedExistingAssignments?: readonly ExpectedExistingAssignment[];
   readonly expectedCardStates: readonly ExpectedCardState[];
   readonly removedOutgoingGiverIds: readonly UserId[];
   readonly removedIncomingRecipientIds: readonly UserId[];

@@ -316,6 +316,8 @@ export class MatchingService {
       return fail(500, 'DRAW_VALIDATION_FAILED', 'Generated draw failed verification.');
     }
 
+    const memberById = new Map(snapshot.members.map((m) => [m.userId, m]));
+
     // Mint unique assignment IDs for every pair before the atomic commit.
     const usedIds = new Set<string>();
     const records: AssignmentRecord[] = [];
@@ -333,12 +335,15 @@ export class MatchingService {
         return fail(409, 'ASSIGNMENT_ID_COLLISION', 'Could not generate a unique assignment ID.');
       }
       usedIds.add(assignmentId);
+      const recipient = memberById.get(pair.recipientId);
       records.push({
         assignmentId,
         roomId: input.roomId,
         giverId: pair.giverId,
         recipientId: pair.recipientId,
         reassigned: false,
+        recipientName: recipient?.displayName,
+        recipientWishlist: recipient?.wishlist ?? null,
       });
     }
 
@@ -347,6 +352,7 @@ export class MatchingService {
       expectedRoomPhase: 'LOBBY',
       expectedRoomVersion: snapshot.room.version,
       nextRoomVersion: snapshot.room.version + 1,
+      expectedMemberCount: activeMemberIds.length,
       expectedActiveMemberIds: activeMemberIds,
       expectedExclusions: snapshot.exclusions,
       assignments: records,
@@ -528,15 +534,19 @@ export class MatchingService {
     }
 
     // Build final surviving assignment records; preserve `reassigned` for unchanged givers.
+    const memberById = new Map(snapshot.members.map((m) => [m.userId, m]));
     const upsertedAssignments: AssignmentRecord[] = repair.assignments.map((item) => {
       const prior = existingRecordByGiver.get(item.giverId);
       const changed = !prior || prior.recipientId !== item.recipientId;
+      const recipient = memberById.get(item.recipientId);
       return {
         assignmentId: item.assignmentId,
         roomId: input.roomId,
         giverId: item.giverId,
         recipientId: item.recipientId,
         reassigned: changed ? true : prior.reassigned,
+        recipientName: recipient?.displayName,
+        recipientWishlist: recipient?.wishlist ?? null,
       };
     });
 
@@ -546,9 +556,15 @@ export class MatchingService {
       expectedRoomPhase: 'DRAWN',
       expectedRoomVersion: snapshot.room.version,
       nextRoomVersion: snapshot.room.version + 1,
+      expectedMemberCount: activeMemberIds.length,
       expectedActiveMemberIds: activeMemberIds,
       expectedExclusions: snapshot.exclusions,
       expectedAssignmentIds,
+      expectedExistingAssignments: snapshot.assignments.map((a) => ({
+        assignmentId: a.assignmentId,
+        giverId: a.giverId,
+        recipientId: a.recipientId,
+      })),
       expectedCardStates,
       removedOutgoingGiverIds: [input.droppedUserId],
       removedIncomingRecipientIds: [input.droppedUserId],
