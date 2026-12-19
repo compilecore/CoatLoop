@@ -110,3 +110,105 @@ export type RandomIntFn = (maxExclusive: number) => number;
 export interface DrawOptions {
   readonly randomInt?: RandomIntFn;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Minimum-disruption dropout repair types
+// ---------------------------------------------------------------------------
+
+/**
+ * Explicit upper bound on surviving participants for the O(n * 2^n) bitmask DP
+ * dropout-repair solver. Does not limit the Phase 2 initial matching engine.
+ */
+export const MAX_REPAIR_PARTICIPANTS = 12;
+
+export type RoomPhase = 'LOBBY' | 'DRAWN' | 'REVEALED';
+
+/**
+ * Card lifecycle state relevant to repair.
+ * NONE indicates no card record exists yet; DRAFT and SEALED mirror Person 3's
+ * CardRecord status without importing or coupling to the composer module.
+ */
+export type CardStatus = 'NONE' | 'DRAFT' | 'SEALED';
+
+export interface ExistingAssignment {
+  readonly assignmentId: string;
+  readonly giverId: UserId;
+  readonly recipientId: UserId;
+  readonly cardStatus: CardStatus;
+}
+
+export interface RepairedAssignment {
+  readonly assignmentId: string;
+  readonly giverId: UserId;
+  readonly recipientId: UserId;
+  readonly cardStatus: CardStatus;
+}
+
+export interface RepairInput {
+  readonly members: readonly Member[];
+  readonly exclusions: Exclusions;
+  readonly assignments: readonly ExistingAssignment[];
+  readonly droppedUserId: UserId;
+  readonly roomPhase: RoomPhase;
+}
+
+export interface RepairOptions {
+  readonly generateAssignmentId?: () => string;
+}
+
+export type RepairErrorCode =
+  | 'INVALID_ROOM_PHASE'
+  | 'DROPPED_MEMBER_NOT_FOUND'
+  | 'MEMBER_ALREADY_DROPPED'
+  | 'INSUFFICIENT_MEMBERS'
+  | 'INVALID_EXISTING_ASSIGNMENTS'
+  | 'INVALID_EXCLUSION'
+  | 'ROOM_SIZE_EXCEEDED'
+  | 'SEALED_CONSENT_REQUIRED'
+  | 'NO_VALID_REPAIR'
+  | 'ASSIGNMENT_ID_COLLISION';
+
+export interface RepairError {
+  readonly success: false;
+  readonly code: RepairErrorCode;
+  readonly message: string;
+}
+
+export interface RepairSuccess {
+  readonly success: true;
+  readonly assignments: readonly RepairedAssignment[];
+  readonly preservedCount: number;
+  readonly changedCount: number;
+  readonly minimumCost: number;
+  readonly removedAssignmentIds: readonly string[];
+  readonly supersededAssignmentIds: readonly string[];
+  readonly newAssignmentIds: readonly string[];
+}
+
+export type RepairResult = RepairSuccess | RepairError;
+
+/**
+ * Aggregate-only summary safe to expose to a host or frontend response
+ * without revealing any individual Secret Santa pairings.
+ */
+export interface RepairSummary {
+  readonly preservedCount: number;
+  readonly changedCount: number;
+  readonly requiresConsent: boolean;
+}
+
+export interface CostMatrixResult {
+  readonly participantIds: readonly UserId[];
+  readonly matrix: readonly (readonly number[])[];
+}
+
+export type MinCostMatchingResult =
+  | {
+      readonly feasible: true;
+      readonly minCost: number;
+      readonly assignment: readonly number[];
+    }
+  | {
+      readonly feasible: false;
+      readonly reason: 'ROOM_SIZE_EXCEEDED' | 'INFEASIBLE' | 'INVALID_MATRIX';
+    };
