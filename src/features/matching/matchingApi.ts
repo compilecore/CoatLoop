@@ -1,15 +1,22 @@
-import type { MatchingMember, RoomPhase } from './types';
+import type { MatchingCurrentMember, MatchingMember, MatchingRoomInfo } from './types';
 
 export interface Status {
-  room: { roomId: string; roomName: string; hostId: string; phase: RoomPhase; version: number };
-  me: MatchingMember;
+  room: MatchingRoomInfo;
+  me: MatchingCurrentMember;
   members: MatchingMember[];
+  progress?: {
+    sealed: number;
+    opened: number;
+  };
+  serverTime?: string;
 }
+
 interface Draw {
   assignmentId: string;
-  recipient: { displayName: string; wishlist: string | null };
+  recipient: { displayName: string; wishlist: string | readonly string[] | null };
   reassigned: boolean;
 }
+
 export class MatchingError extends Error {
   constructor(public status: number, public code: string, message: string) {
     super(message);
@@ -45,8 +52,12 @@ export function matchingApi(base: string, roomId: string, token: () => Promise<s
     draw: () => request('draw', 'POST'),
     mine: async () => {
       const d = await request<Draw>('me/draw');
-      return { assignmentId: d.assignmentId, recipientName: d.recipient.displayName,
-        recipientWishlist: d.recipient.wishlist, reassigned: d.reassigned };
+      return {
+        assignmentId: d.assignmentId,
+        recipientName: d.recipient.displayName,
+        recipientWishlist: d.recipient.wishlist ?? null,
+        reassigned: Boolean(d.reassigned),
+      };
     },
     repair: (droppedUserId: string, expectedVersion: number) =>
       request<{ preservedCount: number; changedCount: number }>('repair', 'POST', { droppedUserId, expectedVersion }),
