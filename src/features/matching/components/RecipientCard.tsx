@@ -1,7 +1,17 @@
+import {
+  formatRecipientWishlist,
+  formatRevealDate,
+  formatRoomBudget,
+} from '../matchingHelpers';
 import type { RecipientAssignment } from '../types';
 
 export interface RecipientCardProps {
-  assignment: Pick<RecipientAssignment, 'assignmentId' | 'recipientName' | 'recipientWishlist' | 'reassigned'> | null;
+  assignment: Pick<
+    RecipientAssignment,
+    'assignmentId' | 'recipientName' | 'recipientWishlist' | 'reassigned'
+  > | null;
+  budget?: number | null;
+  revealAt?: string | null;
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
@@ -9,11 +19,15 @@ export interface RecipientCardProps {
 }
 
 /**
- * Displays ONLY the authenticated user's single assigned recipient.
+ * Displays ONLY the authenticated user's single assigned recipient, clearly
+ * distinguishing the physical gift (wishlist + room budget) from the
+ * personalised digital keepsake created inside the app.
  * Never accepts or exposes the complete room matching graph.
  */
 export function RecipientCard({
   assignment,
+  budget,
+  revealAt,
   loading = false,
   error = null,
   onRetry,
@@ -70,7 +84,9 @@ export function RecipientCard({
     );
   }
 
-  const wishlist = assignment.recipientWishlist?.trim() ?? '';
+  const budgetInfo = formatRoomBudget(budget);
+  const formattedReveal = formatRevealDate(revealAt);
+  const wishlistInfo = formatRecipientWishlist(assignment.recipientWishlist);
 
   return (
     <article className="overflow-hidden rounded-3xl border border-line bg-paper shadow-[0_18px_50px_-24px_rgba(43,33,24,0.28)]">
@@ -88,27 +104,112 @@ export function RecipientCard({
           </div>
         )}
 
-        <p className="text-xs font-medium uppercase tracking-[0.14em] text-pine">
-          Your Secret Santa match
-        </p>
-        <h2 className="mt-1.5 font-serif text-3xl font-semibold tracking-tight text-ink">
-          {assignment.recipientName}
-        </h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-medium uppercase tracking-[0.14em] text-pine">
+              Your Secret Santa match
+            </p>
+            <h2 className="mt-1.5 font-serif text-2xl font-semibold tracking-tight text-ink sm:text-3xl">
+              You&apos;re {assignment.recipientName}&apos;s Secret Santa!
+            </h2>
+          </div>
+
+          {formattedReveal && (
+            <div className="rounded-xl border border-line bg-cream/70 px-3 py-1.5 text-xs text-muted">
+              Unwraps <span className="font-medium text-ink">{formattedReveal}</span>
+            </div>
+          )}
+        </div>
 
         <div className="my-5 h-px w-16 bg-gold/60" />
 
-        <div className="rounded-2xl border border-line bg-cream/60 p-4">
-          <p className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
-            Wishlist
-          </p>
-          {wishlist.length > 0 ? (
-            <p className="mt-1.5 text-sm leading-relaxed text-ink/90">{wishlist}</p>
-          ) : (
-            <p className="mt-1.5 text-sm italic text-muted">
-              No wishlist added yet — surprise them with a favourite memory or thoughtful note.
-            </p>
-          )}
-        </div>
+        {budgetInfo.kind === 'digital-only' ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-pine/25 bg-pine/5 px-4 py-3 text-sm font-medium text-pine">
+              {budgetInfo.message}
+            </div>
+
+            {wishlistInfo.kind !== 'empty' && (
+              <div className="rounded-2xl border border-line bg-cream/60 p-4">
+                <p className="text-xs font-medium uppercase tracking-[0.1em] text-muted">
+                  Ideas from {assignment.recipientName}
+                </p>
+                {wishlistInfo.kind === 'items' ? (
+                  <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink/90">
+                    {wishlistInfo.items.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1.5 text-sm leading-relaxed text-ink/90">
+                    {wishlistInfo.text}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <section className="rounded-2xl border border-line bg-cream/60 p-4 sm:p-5">
+              <p className="text-xs font-medium uppercase tracking-[0.1em] text-berry">
+                The gift only you can make
+              </p>
+              <p className="mt-1.5 text-sm leading-relaxed text-ink/90">
+                A little memory, a photograph or something you&apos;ve always wanted to say.
+              </p>
+            </section>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <section className="space-y-3 rounded-2xl border border-line bg-cream/60 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium uppercase tracking-[0.1em] text-pine">
+                  The gift you pick
+                </p>
+                {budgetInfo.kind === 'physical' && (
+                  <span className="rounded-full border border-pine/25 bg-paper px-3 py-0.5 text-xs font-semibold text-pine">
+                    Budget: {budgetInfo.formatted}
+                  </span>
+                )}
+              </div>
+
+              <div>
+                <p className="text-xs font-medium text-muted">
+                  {assignment.recipientName}&apos;s wishlist
+                </p>
+                {wishlistInfo.kind === 'items' ? (
+                  <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-ink/90">
+                    {wishlistInfo.items.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                ) : wishlistInfo.kind === 'text' ? (
+                  <p className="mt-1.5 text-sm leading-relaxed text-ink/90">
+                    {wishlistInfo.text}
+                  </p>
+                ) : (
+                  <p className="mt-1.5 text-sm italic text-muted">
+                    No wishlist added yet — surprise them with something thoughtful.
+                  </p>
+                )}
+              </div>
+
+              <p className="text-xs leading-relaxed text-muted">
+                Pick something from their wishlist or surprise them with something thoughtful
+                {budgetInfo.kind === 'physical' ? ' within the room budget' : ''}, and arrange
+                delivery outside the app.
+              </p>
+            </section>
+
+            <section className="rounded-2xl border border-line bg-paper p-4 sm:p-5">
+              <p className="text-xs font-medium uppercase tracking-[0.1em] text-berry">
+                The gift only you can make
+              </p>
+              <p className="mt-1.5 text-sm leading-relaxed text-ink/90">
+                Pair your physical gift with a personalised digital keepsake — a little memory,
+                a photograph or something you&apos;ve always wanted to say.
+              </p>
+            </section>
+          </div>
+        )}
 
         <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs text-muted">Only you can see this pairing.</p>

@@ -6,6 +6,22 @@ export interface MatchingMember {
   readonly userId: string;
   readonly displayName: string;
   readonly status: MemberStatus;
+  /** Optional readiness flag returned by updated GET /rooms/{id}/status endpoints. */
+  readonly wishlistReady?: boolean;
+}
+
+export interface MatchingCurrentMember extends MatchingMember {
+  readonly wishlist?: readonly string[];
+}
+
+export interface MatchingRoomInfo {
+  readonly roomId: string;
+  readonly roomName: string;
+  readonly hostId: string;
+  readonly phase: RoomPhase;
+  readonly budget?: number;
+  readonly revealAt?: string;
+  readonly version: number;
 }
 
 /**
@@ -18,7 +34,7 @@ export interface RecipientAssignment {
   readonly giverId: string;
   readonly recipientId: string;
   readonly recipientName: string;
-  readonly recipientWishlist: string | null;
+  readonly recipientWishlist: string | readonly string[] | null;
   readonly reassigned?: boolean;
 }
 
@@ -44,8 +60,10 @@ export type RepairOutcome =
     };
 
 export type MatchingPreviewMode =
-  | 'lobby'
+  | 'lobby-waiting'
+  | 'lobby-ready'
   | 'drawn'
+  | 'digital-only'
   | 'reassigned'
   | 'host-repair'
   | 'revealed';
