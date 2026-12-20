@@ -138,7 +138,10 @@ export async function getSignature(
     return error(409, "The gift assignment has changed.");
   }
 
-  const sender = await deps.repo.getSenderProfile(assignment.giverId);
+  const sender = await deps.repo.getSenderProfile(
+  roomId,
+  assignment.giverId
+  );
 
   if (!sender) {
     return error(404, "Sender profile not found.");

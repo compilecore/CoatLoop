@@ -32,12 +32,32 @@ export interface SenderProfile {
 }
 
 export interface RevealRepository {
-  getRecipientAssignment(roomId: string, recipientId: string): Promise<RevealAssignment | null>;
-  getCard(roomId: string, assignmentId: string): Promise<RevealCard | null>;
-  getOpening(roomId: string, recipientId: string): Promise<OpeningRecord | null>;
-  putOpeningIfAbsent(roomId: string, record: OpeningRecord): Promise<boolean>;
+  getRecipientAssignment(
+    roomId: string,
+    recipientId: string
+  ): Promise<RevealAssignment | null>;
+
+  getCard(
+    roomId: string,
+    assignmentId: string
+  ): Promise<RevealCard | null>;
+
+  getOpening(
+    roomId: string,
+    recipientId: string
+  ): Promise<OpeningRecord | null>;
+
+  putOpeningIfAbsent(
+    roomId: string,
+    record: OpeningRecord
+  ): Promise<boolean>;
+
   getRoomPhase(roomId: string): Promise<string>;
-  getSenderProfile(giverId: string): Promise<SenderProfile | null>;
+
+  getSenderProfile(
+    roomId: string,
+    giverId: string
+  ): Promise<SenderProfile | null>;
 }
 
 export interface RevealStorage {
