@@ -1,15 +1,36 @@
-# CoatLoop — a Secret Santa for memories
+<div align="center">
 
-Friends in different cities exchange **sealed digital keepsakes** (a photo, a handwritten-style letter, optionally a voice note) instead of — or alongside — physical gifts. Nobody, not even the host, can open a gift before the reveal moment, and the sender's name stays hidden until the recipient has unwrapped it.
+# ❄️ santa.exe
 
-> Built for Amazon Winter Hacks. Live demo: https://w9j2u2h9lg--coatloop.amplify.app/
+**A Secret Santa memory exchange for friends spending winter apart.**
 
-## How it works
-1. **Create / join a room** (budget, invite link, reveal time) — Cognito sign-in.
-2. **Draw** — constraint-aware matching; nobody sees the full pairing list.
-3. **Dropout repair** — if someone leaves after gifts were written, the matching is repaired with the *fewest* changes; sealed gifts of unaffected pairs are never touched and a letter can never reach a new recipient.
-4. **Craft & seal** — letter, photo (private S3), autosaved drafts.
-5. **Unwrap together** — shared countdown on the **server clock**, animated envelope, 3 steps (photo → letter → flip the card to see who made it).
+[Live demo](https://w9j2u2h9lg--coatloop.amplify.app/) · [Architecture](#architecture) · [Technical details](#technical-details) · [Usability guidelines](#usability-guidelines)
+
+</div>
+
+## The problem
+
+Winter of ’26 is here. The last exam is over, the hostel corridors are quiet, and the friends who spent every evening together are back in six different cities.
+
+Someone drops *“Secret Santa this year?”* into the group chat. By midnight, everyone has a name, a budget and a delivery address. By Christmas, half the gifts have arrived early and someone’s already guessed their Santa from the shipping label.
+
+Then a message pops up. *“Wait, did you open mine already?”*
+
+That was the part everyone wanted to be there for.
+
+## The idea
+
+This year, a blue travel mug arrives at your door a few days before Christmas. It’s the one you put on your wishlist.
+
+On Christmas evening, everyone joins the same room in **santa.exe**. The countdown ends. You open a card and find a blurry photo of two paper cups on a bus stop bench.
+
+> Remember when we missed the last bus out of campus? You said you’d stay until my cab came. I found out later you’d cancelled yours.
+>
+> This time, the chai might actually stay warm.
+
+You flip the card. There’s your Santa.
+
+That’s the exchange. The wishlist helps you choose a physical gift. A letter and an optional photo give you a way to tell the person why you remember that day, and a shared reveal gives everyone a chance to be there when they read it.
 
 ## Architecture
 ```mermaid
@@ -34,31 +55,93 @@ flowchart TD
 | Data | DynamoDB single table (`PK = ROOM#<id>`), transactional writes for draw/repair |
 | Media | S3, public access blocked, uploads via presigned PUT, reads via 5-minute presigned GET |
 
-## The reveal engine (server-enforced)
-- **Time lock on the server clock.** `GET /me/gift` and `POST /me/open` compare the room's `revealAt` with the Lambda's clock. Changing the device time only changes the countdown display; the API still answers `409 NOT_YET`.
-- **First request after `revealAt` flips the room `DRAWN → REVEALED`** (conditional write), which also makes the matching module refuse any later repair.
-- **Exactly-once opening.** `OPEN#<recipientId>` is written with `attribute_not_exists`; a second tab or device loses the race and gets the same success response, counted once.
-- **Sender identity** is only returned by `GET /me/signature`, and only after an `OPEN#` record exists for the current assignment. The gift endpoint never contains the giver.
-- **Old assignments can't leak.** The card is looked up through the recipient's *current* assignment id and double-checked against `recipientId`.
-- **Late arrivals and refresh** work: the server reports `opened`, the browser remembers which of the three steps it reached.
+## Technical details
 
-## Run locally
+The React frontend and the shared Node.js Lambda use TypeScript. Vite builds the web app, Tailwind CSS provides the styling, and Vitest runs the frontend and backend tests.
+
+### Room lifecycle
+
+| State | Available actions | Rule enforced by the backend |
+|---|---|---|
+| `LOBBY` | Join, edit a wishlist, check readiness and start the draw | Every active participant, including the host, needs at least one non-blank wishlist item. |
+| `DRAWN` | View a match, prepare a gift, seal it or handle a dropout | Wishlists are locked. Each giver can retrieve their own assignment and their recipient’s wishlist. |
+| `REVEALED` | Open a gift and discover the sender | The reveal uses server time. The matching service rejects further repairs. |
+
+### Matching and dropout repair
+
+- **Private draw.** Each participant gives once and receives once. Nobody draws themselves. The lobby exposes readiness flags, and the draw endpoint returns no public pairing list.
+- **Concurrent updates.** Wishlist edits increment the room version. The draw uses a conditional DynamoDB transaction so a stale view of the lobby cannot overwrite newer changes.
+- **Minimum-change repair.** If a participant leaves, the repair algorithm assigns a cost of zero to keeping an existing pair and one to changing it. Memoized bitmask dynamic programming finds a valid assignment with the fewest changes among the remaining participants.
+- **Sealed gifts.** If a repair requires consent, the host must resolve that step before proceeding. A card written for one recipient never transfers to another.
+
+### Gift storage and reveal
+
+Drafts autosave against the active assignment. Photos upload directly to private S3 storage through presigned URLs. The reveal service checks both the current assignment and recipient before returning a card.
+
+Lambda compares the room’s `revealAt` timestamp with its own clock. Early requests return `409 NOT_YET`. The first qualifying request after the deadline conditionally moves the room to `REVEALED`.
+
+Opening a gift creates an `OPEN#<recipientId>` record with a conditional write. Two tabs opening the same gift count as one opening. The signature endpoint checks that record against the current assignment before returning the sender’s identity.
+
+### HTTP API
+
+The live client sends a Cognito JWT with each request. Room-specific paths below use `{id}` for the room ID.
+
+| Module | Method and path | Purpose |
+|---|---|---|
+| Rooms | `POST /rooms` · `POST /join` | Create a room or accept an invitation |
+| Rooms | `GET /rooms/{id}/status` · `PUT /rooms/{id}/me/wishlist` | Read room progress or update your wishlist |
+| Matching | `POST /rooms/{id}/draw` · `GET /rooms/{id}/me/draw` | Start the draw or retrieve your match |
+| Matching | `POST /rooms/{id}/repair` | Handle a post-draw departure |
+| Composer | `GET /rooms/{id}/me/draft` · `PUT /rooms/{id}/me/draft` | Load or save a draft |
+| Composer | `POST /rooms/{id}/me/upload` · `POST /rooms/{id}/me/seal` | Request a photo upload or seal a gift |
+| Reveal | `GET /rooms/{id}/me/gift` · `POST /rooms/{id}/me/open` | Retrieve a gift or record its opening |
+| Reveal | `GET /rooms/{id}/me/signature` | Retrieve the sender after opening |
+
+## Usability guidelines
+
+### Host an exchange
+
+1. Sign in, create a room and set the invitation expiry, gift budget and reveal time. A budget of ₹0 allows a digital-only exchange.
+2. Share the invitation link privately. Add your own wishlist and check the lobby’s readiness count.
+3. Start the draw once everyone has joined and submitted a wishlist. Confirm the participant list first, since the draw locks wishlist editing.
+4. If someone leaves after the draw, preview the repair before applying it. Review any consent request with the affected giver.
+
+### Take part
+
+1. Follow the invite link, sign in or register, and verify your email if prompted.
+2. Add at least one wishlist item within the room budget. You can edit it until the draw.
+3. Open **My Match** to see your recipient and their wishlist. Arrange any physical delivery separately.
+4. Open **Gift Composer**, add a title and letter, and optionally attach a photo. Preview the card before sealing it.
+5. Open **Christmas Reveal** at the scheduled time. Read the card and flip it to see the sender. You can also open it later.
+
+### Run locally
+
+Use Node.js 22 and npm. From the repository root, run the following commands.
+
 ```bash
 npm ci
-npm run dev            # offline demo data; add ?demo=1 to see the reveal flow
-npm test               # backend + frontend unit tests
-npm run build:lambda   # bundles backend/src/shared/lambdaEntry.ts → lambda-dist/index.mjs
+npm run dev
 ```
 
-### Environment (Amplify → App settings → Environment variables)
-| Variable | Meaning |
+**Local preview.** With no API URL configured and mock mode enabled, open the URL printed by Vite. Append `?preview=matching` for the draw or `?demo=1` for the reveal. These previews use sample data.
+
+**Live AWS mode.** Copy [frontend.env.example](./frontend.env.example) to `.env.local` in the repository root. Set the values below, restart Vite and open the root URL without preview parameters. Use the same variables for the Amplify frontend build.
+
+| Variable | Value |
 |---|---|
-| `VITE_API_BASE_URL` | API Gateway invoke URL (no trailing slash) |
-| `VITE_USE_MOCK` | `false` for the live backend |
-| `VITE_COGNITO_CLIENT_ID` | Cognito app client id (no secret, `ALLOW_USER_PASSWORD_AUTH` on) |
-| `VITE_COGNITO_REGION` | defaults to `ap-south-1` |
+| `VITE_USE_MOCK` | `false` |
+| `VITE_API_BASE_URL` | API Gateway invoke URL, including the stage when applicable |
+| `VITE_COGNITO_USER_POOL_ID` | Cognito user pool ID, such as `ap-south-1_XXXXXXXXX` |
+| `VITE_COGNITO_CLIENT_ID` | Public app client ID belonging to that pool |
 
-Lambda environment: `TABLE_NAME`, `MEDIA_BUCKET_NAME`.
+Keep `.env.local` out of version control. Vite exposes `VITE_*` values to the browser, so never put AWS credentials or client secrets there. Configure `TABLE_NAME` and `MEDIA_BUCKET_NAME` on Lambda.
 
-## Privacy rules we enforce
-No endpoint returns the full list of pairings; no names, wishlists, letters or photo URLs are logged; media is never public.
+### Test and build
+
+| Command | Result |
+|---|---|
+| `npm test` | Runs the frontend and backend Vitest suites |
+| `npm run build` | Type-checks the project and builds the frontend into `dist/` |
+| `npm run build:lambda` | Bundles the shared Lambda entry point into `lambda-dist/index.mjs` |
+
+**Live integration check.** Use separate browser profiles for a host and participants in a test room. Leave one wishlist empty and verify that the draw is blocked. Complete it, draw names and refresh each session to check assignment persistence. Seal a card, confirm that it stays locked before the deadline, then open it and verify the signature. Test dropout repair in a separate room.
