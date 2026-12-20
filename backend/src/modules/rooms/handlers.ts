@@ -11,6 +11,11 @@ function wishlist(x: unknown): string[] | null {
   const values = x.map(v => str(v, 200));
   return values.every((v): v is string => v !== null) ? values : null;
 }
+/** Same readiness rule as matching's normalizeWishlist: at least one non-blank item. */
+function wishlistReady(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(item => typeof item === 'string' && item.trim().length > 0);
+  return typeof value === 'string' && value.trim().length > 0; // legacy records
+}
 const pk = (roomId: string) => `ROOM#${roomId}`;
 const member = (roomId: string, userId: string, displayName: string, wish: string[]): Member => ({ PK: pk(roomId), SK: `MEMBER#${userId}`, userId, displayName, wishlist: wish, status: 'ACTIVE' });
 
@@ -52,14 +57,22 @@ export async function getStatus(input: { roomId: string; userId: string }, deps:
   const room = await deps.repo.getRoom(input.roomId);
   if (!room) return fail(404, 'Room not found.');
   const [members, progress] = await Promise.all([deps.repo.listMembers(input.roomId), deps.repo.getProgress(input.roomId)]);
-  return result(200, { room: { roomId: room.roomId, roomName: room.roomName, hostId: room.hostId, phase: room.phase, revealAt: room.revealAt, budget: room.budget, version: room.version, inviteExpiresAt: room.inviteExpiresAt, ...(input.userId === room.hostId && room.phase === 'LOBBY' ? { inviteCode: room.inviteCode } : {}) }, me: { userId: me.userId, displayName: me.displayName, wishlist: me.wishlist, status: me.status }, members: members.map(m => ({ userId: m.userId, displayName: m.displayName, status: m.status })), progress, serverTime: clock(deps).toISOString() });
+  return result(200, { room: { roomId: room.roomId, roomName: room.roomName, hostId: room.hostId, phase: room.phase, revealAt: room.revealAt, budget: room.budget, version: room.version, inviteExpiresAt: room.inviteExpiresAt, ...(input.userId === room.hostId && room.phase === 'LOBBY' ? { inviteCode: room.inviteCode } : {}) }, me: { userId: me.userId, displayName: me.displayName, wishlist: me.wishlist, status: me.status }, members: members.map(m => ({ userId: m.userId, displayName: m.displayName, status: m.status, wishlistReady: wishlistReady(m.wishlist) })), progress, serverTime: clock(deps).toISOString() });
 }
 
 export async function saveWishlist(input: { roomId: string; userId: string; body: Record<string, unknown> }, deps: RoomsDeps): Promise<ApiResult> {
   const wish = wishlist(input.body.wishlist);
   if (!wish) return fail(400, 'Enter up to 20 wishlist items, each up to 200 characters.');
+  const me = await deps.repo.getMember(input.roomId, input.userId);
+  if (!me || me.status !== 'ACTIVE') return fail(403, 'You are not an active member of this room.');
+  const room = await deps.repo.getRoom(input.roomId);
+  if (!room || room.phase !== 'LOBBY') return fail(409, 'Wishlists can only be edited in the lobby.');
   const ok = await deps.repo.saveWishlist(input.roomId, input.userId, wish);
-  return ok ? result(200, { wishlist: wish }) : fail(403, 'You are not an active member of this room.');
+  if (ok) return result(200, { wishlist: wish });
+  // The transaction may have raced with a draw or a membership change.
+  const current = await deps.repo.getMember(input.roomId, input.userId);
+  if (!current || current.status !== 'ACTIVE') return fail(403, 'You are not an active member of this room.');
+  return fail(409, 'The room changed. Refresh and try again.');
 }
 
 export async function dropLobbyMember(input: { roomId: string; userId: string; memberId: string }, deps: RoomsDeps): Promise<ApiResult> {
