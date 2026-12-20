@@ -27,6 +27,7 @@ const DEV_USER_ID = (import.meta.env.VITE_DEV_USER_ID as string | undefined) ?? 
 
 /** Hook for Person 1's Cognito JWT token when USE_MOCK is false. */
 let authTokenProvider: () => Promise<string | null> = async () => null;
+export const getSessionToken = () => authTokenProvider();
 export function setAuthTokenProvider(provider: () => Promise<string | null>) {
   authTokenProvider = provider;
 }

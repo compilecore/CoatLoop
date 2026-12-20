@@ -1,7 +1,7 @@
 import type { RecipientAssignment } from '../types';
 
 export interface RecipientCardProps {
-  assignment: RecipientAssignment | null;
+  assignment: Pick<RecipientAssignment, 'assignmentId' | 'recipientName' | 'recipientWishlist' | 'reassigned'> | null;
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;

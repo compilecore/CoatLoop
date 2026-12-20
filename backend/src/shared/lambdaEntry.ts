@@ -1,9 +1,10 @@
 import { handleComposerEvent, type HttpApiEvent, type HttpApiResponse } from '../modules/composer/lambdaRouter';
+import { handleMatchingEvent } from '../modules/matching/lambdaRouter';
 import { handler as handleRoomsEvent } from '../modules/rooms/lambda';
 
 /** API Gateway HTTP API payload v2, with a JWT authorizer on every route.
  * Do not grant untrusted callers permission to invoke the function directly.
- * Matching and reveal are not mounted until their DynamoDB adapters and routers exist.
+ * Unrecognized routes fall through to 404.
  */
 export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
   const sub = event.requestContext?.authorizer?.jwt?.claims?.sub;
@@ -24,6 +25,8 @@ export async function handler(event: HttpApiEvent): Promise<HttpApiResponse> {
     (method === 'POST' && /^\/rooms\/[^/]+\/members\/[^/]+\/drop$/.test(path));
   try {
     if (isRoomsPath) return await handleRoomsEvent(event);
+    const matching = await handleMatchingEvent(event);
+    if (matching) return matching;
     // Never pass allowDevUserHeader; trusted identity must come from the JWT authorizer.
     const composer = await handleComposerEvent(event);
     return composer ?? json(404, 'Route not found.');
