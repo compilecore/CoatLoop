@@ -1,10 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ExclusionsForm } from './components/ExclusionsForm';
 import { RecipientCard } from './components/RecipientCard';
 import { matchingApi, type Status } from './matchingApi';
 
 type Api = ReturnType<typeof matchingApi>;
-const empty: string[] = [];
 const button = 'rounded-xl bg-pine px-4 py-2 text-sm font-semibold text-white disabled:opacity-50';
 const describe = (error: unknown) => error instanceof Error ? error.message : 'Unable to reach the room.';
 
@@ -16,7 +14,6 @@ export function LiveMatchingPage({ api, open }: { api: Api; open: (id: string) =
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [drop, setDrop] = useState('');
-  const [preferences, setPreferences] = useState(empty);
   const reload = () => refresh(n => n + 1);
 
   useEffect(() => {
@@ -52,25 +49,43 @@ export function LiveMatchingPage({ api, open }: { api: Api; open: (id: string) =
   return <section className="mx-auto max-w-2xl space-y-5 text-ink">
     <header className="flex items-center justify-between gap-2">
       <h1 className="font-serif text-3xl font-semibold">{data?.room.roomName ?? 'Memory Exchange'}</h1>
-      <button className="underline" disabled={busy} onClick={reload}>Refresh room</button>
+      <button type="button" className="underline" disabled={busy} onClick={reload}>Refresh room</button>
     </header>
     {busy && <p role="status">Checking the room…</p>}
-    {error && <p role="alert" className="text-berry">{error}</p>}
+    {error && (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-berry/25 bg-berry/5 px-4 py-3 text-sm text-berry">
+        <span>{error}</span>
+        <button type="button" className="font-medium underline" disabled={busy} onClick={reload}>
+          Refresh Room
+        </button>
+      </div>
+    )}
     {notice && <p role="status">{notice}</p>}
-    {data?.room.phase === 'LOBBY' && <>
-      <p>Saving replaces your exclusions. Earlier choices may not appear after reloading.</p>
-      <ExclusionsForm currentUserId={data.me.userId} members={data.members} phase="LOBBY"
-        initialExcludedIds={preferences} isSaving={busy}
-        onSave={async ids => {
-          setBusy(true);
-          try { await api.save(ids); setPreferences(ids); setNotice('Preferences saved.'); }
-          finally { setBusy(false); }
-        }} />
-      {host ? <button disabled={busy || !eligible.length} className={button} onClick={() => {
-        if (window.confirm('Close sign-ups and draw names using saved preferences?'))
-          void run(async () => { await api.draw(); reload(); });
-      }}>Start draw</button> : <p>Refresh once your host has drawn names.</p>}
-    </>}
+    {data?.room.phase === 'LOBBY' && (
+      <div className="rounded-3xl border border-line bg-paper p-6 space-y-4">
+        <p className="text-sm leading-relaxed text-ink">
+          Everyone&apos;s name goes into the same hat. Complete your wishlist before the draw begins.
+        </p>
+        {host ? (
+          <button
+            type="button"
+            disabled={busy || !eligible.length}
+            className={button}
+            onClick={() => {
+              if (window.confirm('Close sign-ups and draw names for this room?')) {
+                void run(async () => { await api.draw(); reload(); });
+              }
+            }}
+          >
+            {busy ? 'Drawing names…' : 'Start draw'}
+          </button>
+        ) : (
+          <p className="text-sm text-muted">
+            Once everyone has submitted their wishlist, your host can draw names.
+          </p>
+        )}
+      </div>
+    )}
     {data?.room.phase === 'DRAWN' && <>
       <RecipientCard assignment={assignment} onCreateKeepsake={id => void run(async () => {
         const latest = await api.mine();
@@ -86,7 +101,7 @@ export function LiveMatchingPage({ api, open }: { api: Api; open: (id: string) =
           <option value="">Choose a participant</option>
           {eligible.map(m => <option key={m.userId} value={m.userId}>{m.displayName}</option>)}
         </select>
-        <button className={button} disabled={busy || !target || eligible.length < 2} onClick={() => {
+        <button type="button" className={button} disabled={busy || !target || eligible.length < 2} onClick={() => {
           if (target && window.confirm('Remove ' + target.displayName + ' and repair assignments?'))
             void run(async () => {
               const result = await api.repair(target.userId, data.room.version);

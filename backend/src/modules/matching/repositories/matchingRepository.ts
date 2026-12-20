@@ -24,6 +24,11 @@ export interface MatchingMember {
   readonly userId: UserId;
   readonly displayName: string;
   readonly wishlist: string | null;
+  /**
+   * Original stored `wishlist: string[]` from Person 1's MEMBER# item when present.
+   * Preserved so DynamoDB ConditionCheck compares List vs List accurately.
+   */
+  readonly rawWishlist?: readonly string[];
   readonly status: MemberStatus;
 }
 
@@ -101,12 +106,19 @@ export interface SaveExclusionsCommand {
   readonly updatedAt: string;
 }
 
+export interface ExpectedMemberState {
+  readonly userId: UserId;
+  readonly wishlist: string | null;
+  readonly rawWishlist?: readonly string[];
+}
+
 /**
  * Atomic initial draw commit command.
  *
  * Future DynamoDB transaction requirements (PK = ROOM#<roomId>):
  * - Conditionally update SK = META: phase = LOBBY AND version = expectedRoomVersion.
- * - Conditionally verify active member list and exclusion snapshot have not changed.
+ * - Conditionally verify each active MEMBER#<userId> still has status = ACTIVE and the
+ *   expected stored wishlist snapshot (protecting against wishlist edits that do not bump META.version).
  * - Write all SK = ASSIGN#GIVER#<giverId> and SK = ASSIGN#RECIPIENT#<recipientId> items.
  * - Advance phase to DRAWN and version to nextRoomVersion in the same transaction.
  */
@@ -117,7 +129,8 @@ export interface CommitDrawCommand {
   readonly nextRoomVersion: number;
   readonly expectedMemberCount?: number;
   readonly expectedActiveMemberIds: readonly UserId[];
-  readonly expectedExclusions: Exclusions;
+  readonly expectedMembers?: readonly ExpectedMemberState[];
+  readonly expectedExclusions?: Exclusions;
   readonly assignments: readonly AssignmentRecord[];
   readonly drawnAt: string;
 }
@@ -151,7 +164,7 @@ export interface CommitRepairCommand {
   readonly nextRoomVersion: number;
   readonly expectedMemberCount?: number;
   readonly expectedActiveMemberIds: readonly UserId[];
-  readonly expectedExclusions: Exclusions;
+  readonly expectedExclusions?: Exclusions;
   readonly expectedAssignmentIds: readonly string[];
   readonly expectedExistingAssignments?: readonly ExpectedExistingAssignment[];
   readonly expectedCardStates: readonly ExpectedCardState[];

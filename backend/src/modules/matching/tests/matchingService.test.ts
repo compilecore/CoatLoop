@@ -1,14 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { ActiveAssignment as ComposerActiveAssignment } from '../../composer/types';
+import type { MatchingMember } from '../repositories/matchingRepository';
+import { MatchingService } from '../services/matchingService';
 import {
+  FIXED_NOW,
   FOUR_MEMBERS,
   HOST_USER_ID,
+  IDENTITY_RANDOM_INT,
   OTHER_ROOM_ID,
   ROOM_ID,
   SIX_MEMBERS,
+  createIdCounter,
   createLobbyRoom,
   createMatchingHarness,
 } from './fixtures';
+import { InMemoryMatchingRepository } from '../repositories/inMemoryMatchingRepository';
 
 // Compile-time verification that MatchingService.getActiveAssignment satisfies
 // Person 3's ComposerRepository.getActiveAssignment return contract.
@@ -17,13 +23,14 @@ type ServiceLookupFn = (
   giverId: string
 ) => Promise<ComposerActiveAssignment | null>;
 
-describe('MatchingService — authorization, exclusions, draw, lookup & repair', () => {
+describe('MatchingService — authorization, unrestricted draw, wishlist readiness & repair', () => {
   it('enforces auth, membership, dropped-member, host-only, and cross-room rules', async () => {
     const { repo, service } = createMatchingHarness({ members: FOUR_MEMBERS });
 
     // Seed a second isolated room with only Claire and Dev.
     repo.seedRoom(createLobbyRoom(OTHER_ROOM_ID, 'u-claire'), FOUR_MEMBERS.slice(2, 4));
 
+    // Deprecated saveExclusions still validates authentication first, then returns 410 without persistence.
     const unauth = await service.saveExclusions({
       auth: null,
       roomId: ROOM_ID,
@@ -32,13 +39,17 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
     expect(unauth.ok).toBe(false);
     if (!unauth.ok) expect(unauth.statusCode).toBe(401);
 
-    const nonMember = await service.saveExclusions({
-      auth: { userId: 'u-stranger' },
+    const deprecated = await service.saveExclusions({
+      auth: { userId: 'u-ananya' },
       roomId: ROOM_ID,
       excludedUserIds: ['u-bharat'],
     });
-    expect(nonMember.ok).toBe(false);
-    if (!nonMember.ok) expect(nonMember.statusCode).toBe(403);
+    expect(deprecated).toEqual({
+      ok: false,
+      statusCode: 410,
+      code: 'PERSONAL_EXCLUSIONS_DISABLED',
+      message: 'Personal exclusions are no longer supported.',
+    });
 
     const nonHostDraw = await service.startDraw({
       auth: { userId: 'u-bharat' },
@@ -56,6 +67,23 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
     });
     expect(crossRoomDraw.ok).toBe(false);
     if (!crossRoomDraw.ok) expect(crossRoomDraw.statusCode).toBe(403);
+
+    // Non-host cannot inspect wishlist readiness counts by calling startDraw prematurely.
+    const pendingHarness = createMatchingHarness({
+      members: FOUR_MEMBERS.map((m) =>
+        m.userId === 'u-dev' ? { ...m, wishlist: null, rawWishlist: [] } : m
+      ),
+    });
+    const nonHostPending = await pendingHarness.service.startDraw({
+      auth: { userId: 'u-bharat' },
+      roomId: ROOM_ID,
+    });
+    expect(nonHostPending.ok).toBe(false);
+    if (!nonHostPending.ok) {
+      expect(nonHostPending.statusCode).toBe(403);
+      expect(nonHostPending.code).toBe('HOST_ONLY');
+      expect(nonHostPending.pendingCount).toBeUndefined();
+    }
 
     // Start draw legitimately, then verify dropped member access and non-host repair are blocked.
     const draw = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
@@ -84,76 +112,201 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
     }
   });
 
-  it('saves, deduplicates, ignores self, clears, and rejects invalid/post-draw exclusions', async () => {
-    const { repo, service } = createMatchingHarness({ members: FOUR_MEMBERS });
-
-    const beforeRoom = await repo.getRoom(ROOM_ID);
-    const saved = await service.saveExclusions({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-      excludedUserIds: ['u-bharat', 'u-bharat', 'u-ananya'],
-    });
-    expect(saved).toEqual({ ok: true, data: { success: true, excludedCount: 1 } });
-
-    const afterSave = await repo.getRoom(ROOM_ID);
-    expect(afterSave?.version).toBe((beforeRoom?.version ?? 0) + 1);
-
-    const unknown = await service.saveExclusions({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-      excludedUserIds: ['u-ghost'],
-    });
-    expect(unknown.ok).toBe(false);
-    if (!unknown.ok) expect(unknown.statusCode).toBe(400);
-
-    const excludeAll = await service.saveExclusions({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-      excludedUserIds: ['u-bharat', 'u-claire', 'u-dev'],
-    });
-    expect(excludeAll.ok).toBe(false);
-    if (!excludeAll.ok) expect(excludeAll.statusCode).toBe(400);
-
-    const cleared = await service.saveExclusions({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-      excludedUserIds: [],
-    });
-    expect(cleared).toEqual({ ok: true, data: { success: true, excludedCount: 0 } });
-
-    // Save fails after draw.
-    await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
-    const postDraw = await service.saveExclusions({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-      excludedUserIds: ['u-bharat'],
-    });
-    expect(postDraw.ok).toBe(false);
-    if (!postDraw.ok) expect(postDraw.statusCode).toBe(409);
-  });
-
-  it('starts a valid draw atomically, blocks impossible draws without writes, and rejects repeat draw', async () => {
-    // Impossible draw: u-ananya excludes all others via direct fixture.
-    const impossible = createMatchingHarness({
+  it('ignores legacy personal exclusions so previously impossible configurations succeed', async () => {
+    // Previously impossible: u-ananya excluded both u-bharat and u-claire in a 3-member room.
+    const legacyImpossible = createMatchingHarness({
       members: FOUR_MEMBERS.slice(0, 3),
-      exclusions: new Map([['u-ananya', new Set(['u-bharat', 'u-claire'])]]),
+      exclusions: new Map([
+        ['u-ananya', new Set(['u-bharat', 'u-claire'])],
+        ['u-bharat', new Set(['u-ananya', 'u-claire'])],
+      ]),
     });
-    const badDraw = await impossible.service.startDraw({
+
+    const drawRes = await legacyImpossible.service.startDraw({
       auth: { userId: HOST_USER_ID },
       roomId: ROOM_ID,
     });
-    expect(badDraw.ok).toBe(false);
-    if (!badDraw.ok) {
-      expect(badDraw.statusCode).toBe(409);
-      expect(badDraw.code).toBe('NO_VALID_MATCHING');
-    }
-    const unchangedRoom = await impossible.repo.getRoom(ROOM_ID);
-    expect(unchangedRoom?.phase).toBe('LOBBY');
-    expect(unchangedRoom?.version).toBe(1);
-    expect(await impossible.repo.getActiveAssignment(ROOM_ID, 'u-ananya')).toBeNull();
+    expect(drawRes).toEqual({
+      ok: true,
+      data: { success: true, participantCount: 3, phase: 'DRAWN' },
+    });
 
-    // Valid draw.
+    const snapshot = await legacyImpossible.repo.getMatchingSnapshot(ROOM_ID);
+    expect(snapshot?.assignments).toHaveLength(3);
+    expect(new Set(snapshot?.assignments.map((a) => a.giverId))).toEqual(
+      new Set(['u-ananya', 'u-bharat', 'u-claire'])
+    );
+    expect(new Set(snapshot?.assignments.map((a) => a.recipientId))).toEqual(
+      new Set(['u-ananya', 'u-bharat', 'u-claire'])
+    );
+    for (const a of snapshot?.assignments ?? []) {
+      expect(a.giverId).not.toBe(a.recipientId);
+    }
+
+    // Two active members with completed wishlists can draw one another.
+    const twoMembers = createMatchingHarness({ members: FOUR_MEMBERS.slice(0, 2) });
+    const twoDraw = await twoMembers.service.startDraw({
+      auth: { userId: HOST_USER_ID },
+      roomId: ROOM_ID,
+    });
+    expect(twoDraw).toEqual({
+      ok: true,
+      data: { success: true, participantCount: 2, phase: 'DRAWN' },
+    });
+  });
+
+  it('excludes dropped members from draw and enforces wishlist readiness atomically', async () => {
+    const cases: Array<{
+      label: string;
+      members: MatchingMember[];
+      expectedReady: number;
+      expectedTotal: number;
+      expectedPending: number;
+      expectedMessage: string;
+    }> = [
+      {
+        label: 'null wishlist',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === 'u-dev' ? { ...m, wishlist: null, rawWishlist: undefined } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'empty array rawWishlist',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === 'u-bharat' ? { ...m, wishlist: null, rawWishlist: [] } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'whitespace-only wishlist string',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === 'u-claire' ? { ...m, wishlist: '    ', rawWishlist: undefined } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'empty string wishlist',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === 'u-claire' ? { ...m, wishlist: '', rawWishlist: undefined } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'array containing only empty/blank items',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === 'u-claire' ? { ...m, wishlist: null, rawWishlist: ['', '   '] } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'host missing wishlist',
+        members: FOUR_MEMBERS.map((m) =>
+          m.userId === HOST_USER_ID ? { ...m, wishlist: null, rawWishlist: [''] } : m
+        ),
+        expectedReady: 3,
+        expectedTotal: 4,
+        expectedPending: 1,
+        expectedMessage: 'Waiting for 1 participant to complete their wishlist.',
+      },
+      {
+        label: 'multiple pending wishlists',
+        members: SIX_MEMBERS.map((m) =>
+          m.userId === 'u-bharat' || m.userId === 'u-farhan'
+            ? { ...m, wishlist: null, rawWishlist: [] }
+            : m
+        ),
+        expectedReady: 4,
+        expectedTotal: 6,
+        expectedPending: 2,
+        expectedMessage: 'Waiting for 2 participants to complete their wishlists.',
+      },
+    ];
+
+    for (const c of cases) {
+      const repo = new InMemoryMatchingRepository();
+      repo.seedRoom(createLobbyRoom(), c.members);
+      const generateId = vi.fn(createIdCounter());
+      const service = new MatchingService({
+        repo,
+        generateAssignmentId: generateId,
+        now: () => FIXED_NOW,
+        randomInt: IDENTITY_RANDOM_INT,
+      });
+
+      const res = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
+      expect(res, c.label).toEqual({
+        ok: false,
+        statusCode: 409,
+        code: 'WISHLISTS_PENDING',
+        message: c.expectedMessage,
+        readyCount: c.expectedReady,
+        totalCount: c.expectedTotal,
+        pendingCount: c.expectedPending,
+      });
+
+      // Atomicity: room stays LOBBY, version unchanged, zero assignments & zero IDs generated.
+      expect(generateId).not.toHaveBeenCalled();
+      const snap = await repo.getMatchingSnapshot(ROOM_ID);
+      expect(snap?.room.phase).toBe('LOBBY');
+      expect(snap?.room.version).toBe(1);
+      expect(snap?.assignments).toHaveLength(0);
+    }
+
+    // Dropped member with no wishlist is ignored, while mixed valid+empty items (["", "Tea"]) are ready.
+    const mixedAndDropped = createMatchingHarness({
+      members: [
+        { userId: HOST_USER_ID, displayName: 'Ananya', wishlist: 'Tea', rawWishlist: ['', 'Tea'], status: 'ACTIVE' },
+        { userId: 'u-bharat', displayName: 'Bharat', wishlist: 'Books', rawWishlist: ['Books'], status: 'ACTIVE' },
+        { userId: 'u-claire', displayName: 'Claire', wishlist: null, rawWishlist: [], status: 'DROPPED' },
+      ],
+    });
+    const okDraw = await mixedAndDropped.service.startDraw({
+      auth: { userId: HOST_USER_ID },
+      roomId: ROOM_ID,
+    });
+    expect(okDraw).toEqual({
+      ok: true,
+      data: { success: true, participantCount: 2, phase: 'DRAWN' },
+    });
+
+    // Minimum active participant count (< 2) still returns INSUFFICIENT_MEMBERS.
+    const oneActive = createMatchingHarness({
+      members: [FOUR_MEMBERS[0], { ...FOUR_MEMBERS[1], status: 'DROPPED' }],
+    });
+    const tooFew = await oneActive.service.startDraw({
+      auth: { userId: HOST_USER_ID },
+      roomId: ROOM_ID,
+    });
+    expect(tooFew.ok).toBe(false);
+    if (!tooFew.ok) expect(tooFew.code).toBe('INSUFFICIENT_MEMBERS');
+  });
+
+  it('starts a valid draw atomically, blocks repeat draw, and satisfies Person 3 ComposerRepository contract', async () => {
     const { repo, service } = createMatchingHarness({ members: SIX_MEMBERS });
+
+    const beforeDraw = await service.getMyDraw({
+      auth: { userId: 'u-ananya' },
+      roomId: ROOM_ID,
+    });
+    expect(beforeDraw.ok).toBe(false);
+    if (!beforeDraw.ok) expect(beforeDraw.statusCode).toBe(409);
+
     const draw = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
     expect(draw).toEqual({
       ok: true,
@@ -165,29 +318,14 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
     expect(snapshot?.room.version).toBe(2);
     expect(new Set(snapshot?.assignments.map((a) => a.assignmentId)).size).toBe(6);
 
-    // Every outgoing assignment matches its incoming lookup index.
     for (const assignment of snapshot?.assignments ?? []) {
       const incoming = await repo.getIncomingAssignment(ROOM_ID, assignment.recipientId);
       expect(incoming).toEqual(assignment);
     }
 
-    // Repeat draw is rejected.
     const repeat = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
     expect(repeat.ok).toBe(false);
     if (!repeat.ok) expect(repeat.statusCode).toBe(409);
-  });
-
-  it('returns personal draw DTO and satisfies Person 3 ComposerRepository contract', async () => {
-    const { service } = createMatchingHarness({ members: FOUR_MEMBERS });
-
-    const beforeDraw = await service.getMyDraw({
-      auth: { userId: 'u-ananya' },
-      roomId: ROOM_ID,
-    });
-    expect(beforeDraw.ok).toBe(false);
-    if (!beforeDraw.ok) expect(beforeDraw.statusCode).toBe(409);
-
-    await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
 
     const myDraw = await service.getMyDraw({
       auth: { userId: 'u-ananya' },
@@ -201,16 +339,6 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
       expect('recipientId' in myDraw.data).toBe(false);
     }
 
-    // Check nullable wishlist handling for a member whose recipient has wishlist: null.
-    let foundNullWishlist = false;
-    for (const member of FOUR_MEMBERS) {
-      const res = await service.getMyDraw({ auth: { userId: member.userId }, roomId: ROOM_ID });
-      if (res.ok && res.data.recipient.wishlist === null) {
-        foundNullWishlist = true;
-      }
-    }
-    expect(foundNullWishlist).toBe(true);
-
     // Compile-time + runtime check against Person 3's ActiveAssignment interface.
     const composerLookup: ServiceLookupFn = (roomId, giverId) =>
       service.getActiveAssignment(roomId, giverId);
@@ -219,13 +347,36 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
     expect(active?.giverId).toBe('u-ananya');
     expect(typeof active?.recipientName).toBe('string');
     expect(await composerLookup(ROOM_ID, 'u-nonexistent')).toBeNull();
+
+    // Nullable wishlist handling in getMyDraw for historical/cleared wishlist.
+    repo.setMemberWishlist(ROOM_ID, active!.recipientId, []);
+    const nullableDraw = await service.getMyDraw({
+      auth: { userId: 'u-ananya' },
+      roomId: ROOM_ID,
+    });
+    expect(nullableDraw.ok).toBe(true);
+    if (nullableDraw.ok) {
+      expect(nullableDraw.data.recipient.wishlist).toBeNull();
+    }
   });
 
-  it('handles consent-required, impossible repair, repeated dropout, and reveal lock', async () => {
-    const { repo, service } = createMatchingHarness({ members: FOUR_MEMBERS });
+  it('ignores legacy exclusions during dropout repair while preserving sealed-card protection and reveal lock', async () => {
+    // Legacy exclusions would previously make repair impossible after dropping u-bharat,
+    // but unrestricted repair now succeeds cleanly.
+    const { repo, service } = createMatchingHarness({
+      members: FOUR_MEMBERS,
+      exclusions: new Map([['u-ananya', new Set(['u-claire', 'u-dev'])]]),
+    });
     await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
 
-    // Seal Ananya's card to her recipient; then try dropping that recipient.
+    const repairOk = await service.repairAssignments({
+      auth: { userId: HOST_USER_ID },
+      roomId: ROOM_ID,
+      droppedUserId: 'u-bharat',
+    });
+    expect(repairOk.ok).toBe(true);
+
+    // Seal Ananya's new card to her recipient; dropping that recipient requires consent.
     const ananyaAssignment = await repo.getActiveAssignment(ROOM_ID, 'u-ananya');
     expect(ananyaAssignment).not.toBeNull();
     repo.setCard(ROOM_ID, {
@@ -246,40 +397,15 @@ describe('MatchingService — authorization, exclusions, draw, lookup & repair',
       expect(consentResult.requiresConsent).toBe(true);
     }
 
-    // Verify no writes happened on consent failure.
     const targetMember = await repo.getMember(ROOM_ID, ananyaAssignment!.recipientId);
     expect(targetMember?.status).toBe('ACTIVE');
-    expect((await repo.getRoom(ROOM_ID))?.version).toBe(2);
-
-    // Unseal via fixture in a fresh room and test impossible repair rollback.
-    const impossible = createMatchingHarness({
-      members: FOUR_MEMBERS,
-      exclusions: new Map([
-        ['u-ananya', new Set(['u-claire', 'u-dev'])],
-      ]),
-    });
-    await impossible.service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
-    const ananyaInitial = await impossible.repo.getActiveAssignment(ROOM_ID, 'u-ananya');
-    const badRepair = await impossible.service.repairAssignments({
-      auth: { userId: HOST_USER_ID },
-      roomId: ROOM_ID,
-      droppedUserId: ananyaInitial!.recipientId,
-    });
-    expect(badRepair.ok).toBe(false);
-    if (!badRepair.ok) {
-      expect(badRepair.statusCode).toBe(409);
-      expect(badRepair.code).toBe('NO_VALID_REPAIR');
-    }
-    expect((await impossible.repo.getMember(ROOM_ID, ananyaInitial!.recipientId))?.status).toBe(
-      'ACTIVE'
-    );
 
     // After REVEALED, repair is blocked.
     repo.setRoomPhase(ROOM_ID, 'REVEALED');
     const afterReveal = await service.repairAssignments({
       auth: { userId: HOST_USER_ID },
       roomId: ROOM_ID,
-      droppedUserId: 'u-dev',
+      droppedUserId: ananyaAssignment!.recipientId,
     });
     expect(afterReveal.ok).toBe(false);
     if (!afterReveal.ok) {

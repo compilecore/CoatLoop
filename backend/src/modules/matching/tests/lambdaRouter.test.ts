@@ -85,10 +85,10 @@ describe('handleMatchingEvent Lambda router', () => {
     });
   });
 
-  it('dispatches all 4 matching routes using trusted Cognito claims and returns safe DTOs', async () => {
+  it('dispatches matching routes using trusted Cognito claims, deprecates exclusions with 410, and returns safe DTOs', async () => {
     const { service } = setupRouterService();
 
-    // 1. PUT /rooms/{id}/me/exclusions
+    // 1. PUT /rooms/{id}/me/exclusions is deprecated (410 Gone) without DB writes
     const exclRes = await handleMatchingEvent(
       makeEvent('PUT', `/rooms/${ROOM_ID}/me/exclusions`, {
         sub: 'u-bharat',
@@ -96,8 +96,12 @@ describe('handleMatchingEvent Lambda router', () => {
       }),
       service
     );
-    expect(exclRes?.statusCode).toBe(200);
-    expect(JSON.parse(exclRes!.body)).toEqual({ success: true, excludedCount: 1 });
+    expect(exclRes?.statusCode).toBe(410);
+    expect(JSON.parse(exclRes!.body)).toEqual({
+      success: false,
+      code: 'PERSONAL_EXCLUSIONS_DISABLED',
+      message: 'Personal exclusions are no longer supported.',
+    });
 
     // 2. POST /rooms/{id}/draw (non-host rejected)
     const nonHostDraw = await handleMatchingEvent(
@@ -130,8 +134,8 @@ describe('handleMatchingEvent Lambda router', () => {
     expect(myDrawBody).not.toHaveProperty('giverId');
     expect(myDrawBody).not.toHaveProperty('assignments');
 
-    // 4. POST /rooms/{id}/repair (supports base64 JSON body)
-    const rawRepair = JSON.stringify({ droppedUserId: 'u-claire', expectedVersion: 3 });
+    // 4. POST /rooms/{id}/repair (supports base64 JSON body, room version is 2 after draw)
+    const rawRepair = JSON.stringify({ droppedUserId: 'u-claire', expectedVersion: 2 });
     const repairRes = await handleMatchingEvent(
       makeEvent('POST', `/rooms/${ROOM_ID}/repair`, {
         sub: HOST_USER_ID,
@@ -150,17 +154,26 @@ describe('handleMatchingEvent Lambda router', () => {
     ]);
   });
 
-  it('returns 400 for malformed JSON and 500 safely when TABLE_NAME is missing', async () => {
+  it('returns 410 for deprecated exclusions even on malformed JSON and 500 safely when TABLE_NAME is missing', async () => {
     const { service } = setupRouterService();
 
-    const badJson = await handleMatchingEvent(
+    const deprecatedExcl = await handleMatchingEvent(
       makeEvent('PUT', `/rooms/${ROOM_ID}/me/exclusions`, {
         sub: HOST_USER_ID,
         body: '{bad-json',
       }),
       service
     );
-    expect(badJson?.statusCode).toBe(400);
+    expect(deprecatedExcl?.statusCode).toBe(410);
+
+    const badRepairJson = await handleMatchingEvent(
+      makeEvent('POST', `/rooms/${ROOM_ID}/repair`, {
+        sub: HOST_USER_ID,
+        body: '{bad-json',
+      }),
+      service
+    );
+    expect(badRepairJson?.statusCode).toBe(400);
 
     const prevTable = process.env.TABLE_NAME;
     delete process.env.TABLE_NAME;

@@ -6,7 +6,7 @@ import {
   TransactWriteCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb';
-import type { Exclusions, UserId } from '../types';
+import type { UserId } from '../types';
 import {
   ROOM_META_SK,
   buildIncomingAssignmentItem,
@@ -311,40 +311,6 @@ function sortedUnique(values: Iterable<string>): string[] {
   return Array.from(new Set(values)).sort(compareStrings);
 }
 
-function buildExclusionChecks(
-  pk: string,
-  tableName: string,
-  activeMemberIds: readonly UserId[],
-  expectedExclusions: Exclusions
-): TransactItem[] {
-  const checks: TransactItem[] = [];
-  for (const giverId of sortedUnique(activeMemberIds)) {
-    const targets = expectedExclusions.get(giverId);
-    const targetList = targets ? sortedUnique(targets) : [];
-
-    if (targetList.length === 0) {
-      checks.push({
-        ConditionCheck: {
-          TableName: tableName,
-          Key: { PK: pk, SK: exclusionsSortKey(giverId) },
-          ConditionExpression: 'attribute_not_exists(PK) OR size(excludedUserIds) = :zero',
-          ExpressionAttributeValues: { ':zero': 0 },
-        },
-      });
-    } else {
-      checks.push({
-        ConditionCheck: {
-          TableName: tableName,
-          Key: { PK: pk, SK: exclusionsSortKey(giverId) },
-          ConditionExpression: 'excludedUserIds = :expectedExcluded',
-          ExpressionAttributeValues: { ':expectedExcluded': targetList },
-        },
-      });
-    }
-  }
-  return checks;
-}
-
 export interface DynamoDBMatchingRepositoryOptions {
   readonly tableName: string;
   readonly client?: DynamoDBDocumentClient;
@@ -518,14 +484,10 @@ export class DynamoDBMatchingRepository implements MatchingRepository {
       }
 
       if (sk.startsWith('EXCL#')) {
+        // Legacy exclusion items are parsed when well-formed and safely ignored otherwise;
+        // unrestricted matching never depends on them.
         const parsed = mapDynamoExclusions(item);
-        if (!parsed) {
-          throw new MatchingRepositoryError(
-            'INVALID_DATA',
-            'Stored exclusion record is malformed.'
-          );
-        }
-        if (parsed.excludedUserIds.length > 0) {
+        if (parsed && parsed.excludedUserIds.length > 0) {
           exclusions.set(parsed.giverId, new Set(parsed.excludedUserIds));
         }
         continue;
@@ -674,26 +636,50 @@ export class DynamoDBMatchingRepository implements MatchingRepository {
       },
     ];
 
-    for (const memberId of sortedUnique(command.expectedActiveMemberIds)) {
-      transactItems.push({
-        ConditionCheck: {
-          TableName: this.tableName,
-          Key: { PK: pk, SK: memberSortKey(memberId) },
-          ConditionExpression: '#status = :active',
-          ExpressionAttributeNames: { '#status': 'status' },
-          ExpressionAttributeValues: { ':active': 'ACTIVE' },
-        },
-      });
-    }
-
-    transactItems.push(
-      ...buildExclusionChecks(
-        pk,
-        this.tableName,
-        command.expectedActiveMemberIds,
-        command.expectedExclusions
-      )
+    const expectedByMemberId = new Map(
+      (command.expectedMembers ?? []).map((member) => [member.userId, member])
     );
+
+    for (const memberId of sortedUnique(command.expectedActiveMemberIds)) {
+      const expectedMember = expectedByMemberId.get(memberId);
+      if (expectedMember?.rawWishlist !== undefined) {
+        transactItems.push({
+          ConditionCheck: {
+            TableName: this.tableName,
+            Key: { PK: pk, SK: memberSortKey(memberId) },
+            ConditionExpression: '#status = :active AND wishlist = :expectedWishlist',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':active': 'ACTIVE',
+              ':expectedWishlist': [...expectedMember.rawWishlist],
+            },
+          },
+        });
+      } else if (expectedMember && expectedMember.wishlist !== null) {
+        transactItems.push({
+          ConditionCheck: {
+            TableName: this.tableName,
+            Key: { PK: pk, SK: memberSortKey(memberId) },
+            ConditionExpression: '#status = :active AND wishlist = :expectedWishlist',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: {
+              ':active': 'ACTIVE',
+              ':expectedWishlist': expectedMember.wishlist,
+            },
+          },
+        });
+      } else {
+        transactItems.push({
+          ConditionCheck: {
+            TableName: this.tableName,
+            Key: { PK: pk, SK: memberSortKey(memberId) },
+            ConditionExpression: '#status = :active',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':active': 'ACTIVE' },
+          },
+        });
+      }
+    }
 
     for (const record of command.assignments) {
       transactItems.push({
@@ -797,15 +783,7 @@ export class DynamoDBMatchingRepository implements MatchingRepository {
       });
     }
 
-    // 4. Verify exclusions have not changed since snapshot.
-    transactItems.push(
-      ...buildExclusionChecks(
-        pk,
-        this.tableName,
-        command.expectedActiveMemberIds,
-        command.expectedExclusions
-      )
-    );
+    // 4. Legacy EXCL# records are intentionally ignored (neither checked nor modified).
 
     // 5. ConditionCheck every expected card state (absent, DRAFT, or SEALED + version).
     //    Never writes or deletes Person 3's CARD# items.

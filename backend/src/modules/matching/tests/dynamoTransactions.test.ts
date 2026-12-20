@@ -88,6 +88,11 @@ describe('DynamoDBMatchingRepository — transactions & concurrency conditions',
       nextRoomVersion: 2,
       expectedMemberCount: 12,
       expectedActiveMemberIds: ids,
+      expectedMembers: ids.map((userId, idx) => ({
+        userId,
+        wishlist: idx % 2 === 0 ? 'Books, Tea' : 'Coffee',
+        rawWishlist: idx % 2 === 0 ? ['Books', 'Tea'] : ['Coffee'],
+      })),
       expectedExclusions: new Map([['u-01', new Set(['u-02'])]]),
       assignments: ids.map((giverId, idx) => ({
         assignmentId: `assign-${idx + 1}`,
@@ -96,7 +101,7 @@ describe('DynamoDBMatchingRepository — transactions & concurrency conditions',
         recipientId: ids[(idx + 1) % 12],
         reassigned: false,
         recipientName: `Member ${idx + 1}`,
-        recipientWishlist: idx % 2 === 0 ? 'Books' : null,
+        recipientWishlist: idx % 2 === 0 ? 'Books, Tea' : 'Coffee',
       })),
       drawnAt: '2026-12-20T01:00:00.000Z',
     };
@@ -105,10 +110,22 @@ describe('DynamoDBMatchingRepository — transactions & concurrency conditions',
     expect(res).toEqual({ ok: true, roomVersion: 2 });
     const items = commands[0].input.TransactItems ?? [];
 
-    // 1 META Update + 12 MEMBER ConditionCheck + 12 EXCL ConditionCheck + 12 ASSIGN#GIVER Put + 12 ASSIGN#RECIPIENT Put = 49
-    expect(items).toHaveLength(49);
+    // 1 META Update + 12 MEMBER ConditionCheck (status + wishlist) + 12 ASSIGN#GIVER Put + 12 ASSIGN#RECIPIENT Put = 37
+    // (No EXCL# checks: legacy exclusion records cannot block or conflict with unrestricted draws.)
+    expect(items).toHaveLength(37);
     expect(items.length).toBeLessThanOrEqual(DYNAMODB_MAX_TRANSACTION_ITEMS);
     expect(new Set(items.map(itemKey)).size).toBe(items.length);
+
+    // Verify member ConditionCheck compares stored List representation (rawWishlist), not normalized string.
+    const firstMemberCheck = items.find(
+      (i) => i.ConditionCheck?.Key?.SK === 'MEMBER#u-01'
+    )?.ConditionCheck;
+    expect(firstMemberCheck?.ConditionExpression).toBe('#status = :active AND wishlist = :expectedWishlist');
+    expect(firstMemberCheck?.ExpressionAttributeValues).toEqual({
+      ':active': 'ACTIVE',
+      ':expectedWishlist': ['Books', 'Tea'],
+    });
+    expect(items.some((i) => i.ConditionCheck?.Key?.SK?.toString().startsWith('EXCL#'))).toBe(false);
 
     // Every outgoing and incoming assignment has attribute_not_exists(PK) and status: ACTIVE
     const outgoingPuts = items.filter((i) => i.Put?.Item?.SK?.toString().startsWith('ASSIGN#GIVER#'));
@@ -188,11 +205,12 @@ describe('DynamoDBMatchingRepository — transactions & concurrency conditions',
     expect(res).toEqual({ ok: true, roomVersion: 3 });
 
     const items = commands[0].input.TransactItems ?? [];
-    // 1 META Update + 1 dropped MEMBER Update + 11 survivor MEMBER checks + 12 EXCL checks
-    // + 12 CARD checks + 12 ASSIGN#GIVER (1 Delete, 1 Put, 10 ConditionCheck) + 12 ASSIGN#RECIPIENT (1 Delete, 1 Put, 10 ConditionCheck) = 61
-    expect(items).toHaveLength(61);
+    // 1 META Update + 1 dropped MEMBER Update + 11 survivor MEMBER checks
+    // + 12 CARD checks + 12 ASSIGN#GIVER (1 Delete, 1 Put, 10 ConditionCheck) + 12 ASSIGN#RECIPIENT (1 Delete, 1 Put, 10 ConditionCheck) = 49
+    expect(items).toHaveLength(49);
     expect(items.length).toBeLessThanOrEqual(DYNAMODB_MAX_TRANSACTION_ITEMS);
     expect(new Set(items.map(itemKey)).size).toBe(items.length);
+    expect(items.some((i) => i.ConditionCheck?.Key?.SK?.toString().startsWith('EXCL#'))).toBe(false);
 
     // No Put, Update, or Delete ever touches CARD# items.
     const cardWrites = items.filter((i) => {

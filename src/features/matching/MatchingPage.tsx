@@ -1,11 +1,9 @@
 import { useState } from 'react';
-import { ExclusionsForm } from './components/ExclusionsForm';
 import { RecipientCard } from './components/RecipientCard';
 import { RepairPanel } from './components/RepairPanel';
 import {
   MOCK_ASSIGNMENT,
   MOCK_CURRENT_USER,
-  MOCK_INITIAL_EXCLUSIONS,
   MOCK_MEMBERS,
   MOCK_REASSIGNED_ASSIGNMENT,
   MOCK_REPAIR_OUTCOMES,
@@ -40,9 +38,6 @@ export function MatchingPage({
 }: MatchingPageProps) {
   const [mode, setMode] = useState<MatchingPreviewMode>(initialMode);
   const [repairScenario, setRepairScenario] = useState<RepairOutcome['kind']>('success');
-  const [savedExclusions, setSavedExclusions] = useState<readonly string[]>(
-    MOCK_INITIAL_EXCLUSIONS
-  );
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
 
   const phase: RoomPhase =
@@ -56,11 +51,6 @@ export function MatchingPage({
         : MOCK_ASSIGNMENT;
 
   const isHost = mode === 'host-repair' || mode === 'revealed';
-
-  async function handleSaveExclusions(excludedIds: string[]) {
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
-    setSavedExclusions(excludedIds);
-  }
 
   function handleCreateKeepsake(assignmentId: string) {
     if (onOpenComposer) {
@@ -153,6 +143,21 @@ export function MatchingPage({
         </div>
       )}
 
+      {phase === 'LOBBY' && (
+        <div className="rounded-3xl border border-line bg-paper p-6 shadow-xs sm:p-7">
+          <p className="text-xs font-medium uppercase tracking-[0.14em] text-pine">
+            Waiting for the draw
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-ink">
+            Everyone&apos;s name goes into the same hat. Complete your wishlist before the draw
+            begins.
+          </p>
+          <p className="mt-2 text-sm text-muted">
+            Once everyone has submitted their wishlist, your host can draw names.
+          </p>
+        </div>
+      )}
+
       {mode === 'host-repair' && (
         <RepairPanel
           isHost={isHost}
@@ -163,14 +168,6 @@ export function MatchingPage({
       )}
 
       <RecipientCard assignment={assignment} onCreateKeepsake={handleCreateKeepsake} />
-
-      <ExclusionsForm
-        members={MOCK_MEMBERS}
-        currentUserId={MOCK_CURRENT_USER.userId}
-        initialExcludedIds={savedExclusions}
-        phase={phase}
-        onSave={handleSaveExclusions}
-      />
 
       {mode === 'revealed' && (
         <RepairPanel

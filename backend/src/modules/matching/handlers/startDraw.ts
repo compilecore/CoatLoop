@@ -24,13 +24,20 @@ export async function startDrawHandler(
       return { statusCode: 200, body: result.data };
     }
 
+    const errorBody: Record<string, unknown> = {
+      success: false,
+      code: result.code,
+      message: result.message,
+    };
+    if (result.readyCount !== undefined) {
+      errorBody.readyCount = result.readyCount;
+      errorBody.totalCount = result.totalCount;
+      errorBody.pendingCount = result.pendingCount;
+    }
+
     return {
       statusCode: result.statusCode,
-      body: {
-        success: false,
-        code: result.code,
-        message: result.message,
-      },
+      body: errorBody,
     };
   } catch {
     return {

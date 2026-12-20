@@ -3,16 +3,18 @@ import { isValidMemberId } from '../algorithms/buildGraph';
 import { createDraw } from '../algorithms/createDraw';
 import { repairDraw, toRepairSummary } from '../algorithms/repairDraw';
 import { validateDraw } from '../algorithms/validateDraw';
+import { isWishlistReady } from '../repositories/dynamoMappers';
 import type {
   ActiveAssignmentView,
   AssignmentRecord,
   ExpectedCardState,
-  MatchingMember,
+  ExpectedMemberState,
   MatchingRepository,
   MatchingSnapshot,
 } from '../repositories/matchingRepository';
 import { resolveCardStatus } from '../repositories/matchingRepository';
 import type {
+  Exclusions,
   ExistingAssignment,
   RandomIntFn,
   RepairErrorCode,
@@ -20,6 +22,13 @@ import type {
   RoomPhase,
   UserId,
 } from '../types';
+
+/**
+ * Normal product matching and dropout repair always run on an unrestricted
+ * participant graph (no personal exclusions), while keeping the generic algorithm
+ * library extensible.
+ */
+const UNRESTRICTED_EXCLUSIONS: Exclusions = new Map();
 
 /**
  * Trusted authentication context supplied by server-side auth middleware
@@ -50,6 +59,9 @@ export interface ServiceFailure {
   readonly code: string;
   readonly message: string;
   readonly requiresConsent?: boolean;
+  readonly readyCount?: number;
+  readonly totalCount?: number;
+  readonly pendingCount?: number;
 }
 
 export type ServiceResult<T> = ServiceSuccess<T> | ServiceFailure;
@@ -167,94 +179,23 @@ export class MatchingService {
   }
 
   /**
-   * PUT /rooms/{id}/me/exclusions
-   * Saves the authenticated member's directed exclusion preferences atomically.
+   * PUT /rooms/{id}/me/exclusions (Deprecated)
+   * Personal exclusions are no longer part of the product scope.
+   * Authenticates the caller and rejects with 410 Gone without persistence writes.
    */
   async saveExclusions(input: {
     auth: AuthContext | null | undefined;
     roomId: string;
-    excludedUserIds: readonly string[];
+    excludedUserIds?: readonly string[];
   }): Promise<ServiceResult<SaveExclusionsOutput>> {
     const authError = authorizeBase(input.auth, input.roomId);
     if (authError) return authError;
-    const callerId = input.auth!.userId;
 
-    const snapshot = await this.repo.getMatchingSnapshot(input.roomId);
-    if (!snapshot) {
-      return fail(404, 'ROOM_NOT_FOUND', 'Room not found.');
-    }
-
-    const memberError = authorizeMember(snapshot, callerId, false);
-    if (memberError) return memberError;
-
-    if (snapshot.room.phase !== 'LOBBY') {
-      return fail(
-        409,
-        'INVALID_ROOM_PHASE',
-        'Exclusions can only be modified while the room is in the LOBBY phase.'
-      );
-    }
-
-    const memberById = new Map<UserId, MatchingMember>();
-    let otherActiveCount = 0;
-    for (const member of snapshot.members) {
-      memberById.set(member.userId, member);
-      if (member.status === 'ACTIVE' && member.userId !== callerId) {
-        otherActiveCount += 1;
-      }
-    }
-
-    // Validate, ignore self-exclusions and known dropped members, and deduplicate.
-    const normalized = new Set<UserId>();
-    for (const targetId of input.excludedUserIds) {
-      if (!isValidMemberId(targetId)) {
-        return fail(400, 'INVALID_EXCLUSION', 'Exclusion list contains an invalid userId.');
-      }
-
-      const target = memberById.get(targetId);
-      if (!target) {
-        return fail(400, 'INVALID_EXCLUSION', 'Exclusion references an unknown participant.');
-      }
-
-      if (targetId === callerId || target.status !== 'ACTIVE') {
-        continue;
-      }
-
-      normalized.add(targetId);
-    }
-
-    // Reject clearly impossible individual preferences (excluding every other active member).
-    if (otherActiveCount > 0 && normalized.size >= otherActiveCount) {
-      return fail(
-        400,
-        'INVALID_EXCLUSION',
-        'You must leave at least one eligible participant available to draw.'
-      );
-    }
-
-    const excludedUserIds = Array.from(normalized);
-    const commit = await this.repo.saveExclusionsConditional({
-      roomId: input.roomId,
-      giverId: callerId,
-      excludedUserIds,
-      expectedRoomPhase: 'LOBBY',
-      expectedRoomVersion: snapshot.room.version,
-      nextRoomVersion: snapshot.room.version + 1,
-      updatedAt: this.now().toISOString(),
-    });
-
-    if (!commit.ok) {
-      return fail(
-        commit.reason === 'NOT_FOUND' ? 404 : 409,
-        commit.reason === 'NOT_FOUND' ? 'ROOM_NOT_FOUND' : 'VERSION_CONFLICT',
-        commit.message
-      );
-    }
-
-    return ok({
-      success: true,
-      excludedCount: excludedUserIds.length,
-    });
+    return fail(
+      410,
+      'PERSONAL_EXCLUSIONS_DISABLED',
+      'Personal exclusions are no longer supported.'
+    );
   }
 
   /**
@@ -285,9 +226,16 @@ export class MatchingService {
       );
     }
 
-    const activeMemberIds = snapshot.members
-      .filter((m) => m.status === 'ACTIVE')
-      .map((m) => m.userId);
+    const activeMembers = snapshot.members.filter((m) => m.status === 'ACTIVE');
+    const activeMemberIds = activeMembers.map((m) => m.userId);
+
+    if (activeMemberIds.length < 2) {
+      return fail(
+        409,
+        'INSUFFICIENT_MEMBERS',
+        'At least two active participants are required to create a draw.'
+      );
+    }
 
     if (
       this.maxRoomParticipants !== undefined &&
@@ -300,7 +248,35 @@ export class MatchingService {
       );
     }
 
-    const drawResult = createDraw(snapshot.members, snapshot.exclusions, {
+    // Enforce wishlist readiness for every active participant (including host)
+    // before invoking the matching algorithm or minting IDs.
+    let readyCount = 0;
+    for (const member of activeMembers) {
+      const sourceWishlist =
+        member.rawWishlist !== undefined ? member.rawWishlist : member.wishlist;
+      if (isWishlistReady(sourceWishlist)) {
+        readyCount += 1;
+      }
+    }
+    const totalCount = activeMembers.length;
+    const pendingCount = totalCount - readyCount;
+
+    if (pendingCount > 0) {
+      return {
+        ok: false,
+        statusCode: 409,
+        code: 'WISHLISTS_PENDING',
+        message:
+          pendingCount === 1
+            ? 'Waiting for 1 participant to complete their wishlist.'
+            : `Waiting for ${pendingCount} participants to complete their wishlists.`,
+        readyCount,
+        totalCount,
+        pendingCount,
+      };
+    }
+
+    const drawResult = createDraw(snapshot.members, UNRESTRICTED_EXCLUSIONS, {
       randomInt: this.randomInt,
     });
     if (!drawResult.success) {
@@ -311,12 +287,21 @@ export class MatchingService {
       return fail(statusCode, drawResult.code, drawResult.message);
     }
 
-    const validation = validateDraw(snapshot.members, snapshot.exclusions, drawResult.assignments);
+    const validation = validateDraw(
+      snapshot.members,
+      UNRESTRICTED_EXCLUSIONS,
+      drawResult.assignments
+    );
     if (!validation.valid) {
       return fail(500, 'DRAW_VALIDATION_FAILED', 'Generated draw failed verification.');
     }
 
     const memberById = new Map(snapshot.members.map((m) => [m.userId, m]));
+    const expectedMembers: ExpectedMemberState[] = activeMembers.map((m) => ({
+      userId: m.userId,
+      wishlist: m.wishlist,
+      ...(m.rawWishlist !== undefined ? { rawWishlist: m.rawWishlist } : {}),
+    }));
 
     // Mint unique assignment IDs for every pair before the atomic commit.
     const usedIds = new Set<string>();
@@ -354,7 +339,8 @@ export class MatchingService {
       nextRoomVersion: snapshot.room.version + 1,
       expectedMemberCount: activeMemberIds.length,
       expectedActiveMemberIds: activeMemberIds,
-      expectedExclusions: snapshot.exclusions,
+      expectedMembers,
+      expectedExclusions: UNRESTRICTED_EXCLUSIONS,
       assignments: records,
       drawnAt: this.now().toISOString(),
     });
@@ -521,7 +507,7 @@ export class MatchingService {
     const repair = repairDraw(
       {
         members: snapshot.members,
-        exclusions: snapshot.exclusions,
+        exclusions: UNRESTRICTED_EXCLUSIONS,
         assignments: existingAssignments,
         droppedUserId: input.droppedUserId,
         roomPhase: snapshot.room.phase,
@@ -558,7 +544,7 @@ export class MatchingService {
       nextRoomVersion: snapshot.room.version + 1,
       expectedMemberCount: activeMemberIds.length,
       expectedActiveMemberIds: activeMemberIds,
-      expectedExclusions: snapshot.exclusions,
+      expectedExclusions: UNRESTRICTED_EXCLUSIONS,
       expectedAssignmentIds,
       expectedExistingAssignments: snapshot.assignments.map((a) => ({
         assignmentId: a.assignmentId,

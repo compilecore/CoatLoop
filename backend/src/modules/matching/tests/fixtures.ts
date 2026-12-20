@@ -7,12 +7,48 @@ export const ROOM_ID = 'room-winter-2026';
 export const OTHER_ROOM_ID = 'room-spring-2027';
 
 export const SIX_MEMBERS: readonly MatchingMember[] = [
-  { userId: 'u-ananya', displayName: 'Ananya', wishlist: 'Books and dark chocolate', status: 'ACTIVE' },
-  { userId: 'u-bharat', displayName: 'Bharat', wishlist: null, status: 'ACTIVE' },
-  { userId: 'u-claire', displayName: 'Claire', wishlist: 'Filter coffee', status: 'ACTIVE' },
-  { userId: 'u-dev', displayName: 'Dev', wishlist: 'Polaroid film', status: 'ACTIVE' },
-  { userId: 'u-elena', displayName: 'Elena', wishlist: 'Wool socks', status: 'ACTIVE' },
-  { userId: 'u-farhan', displayName: 'Farhan', wishlist: null, status: 'ACTIVE' },
+  {
+    userId: 'u-ananya',
+    displayName: 'Ananya',
+    wishlist: 'Books, Dark chocolate',
+    rawWishlist: ['Books', 'Dark chocolate'],
+    status: 'ACTIVE',
+  },
+  {
+    userId: 'u-bharat',
+    displayName: 'Bharat',
+    wishlist: 'Postcards',
+    rawWishlist: ['Postcards'],
+    status: 'ACTIVE',
+  },
+  {
+    userId: 'u-claire',
+    displayName: 'Claire',
+    wishlist: 'Filter coffee',
+    rawWishlist: ['Filter coffee'],
+    status: 'ACTIVE',
+  },
+  {
+    userId: 'u-dev',
+    displayName: 'Dev',
+    wishlist: 'Polaroid film',
+    rawWishlist: ['Polaroid film'],
+    status: 'ACTIVE',
+  },
+  {
+    userId: 'u-elena',
+    displayName: 'Elena',
+    wishlist: 'Wool socks',
+    rawWishlist: ['Wool socks'],
+    status: 'ACTIVE',
+  },
+  {
+    userId: 'u-farhan',
+    displayName: 'Farhan',
+    wishlist: 'Sketchbook',
+    rawWishlist: ['Sketchbook'],
+    status: 'ACTIVE',
+  },
 ];
 
 export const FOUR_MEMBERS: readonly MatchingMember[] = SIX_MEMBERS.slice(0, 4);
