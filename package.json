@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:lambda": "esbuild backend/src/modules/composer/lambdaEntry.ts --bundle --platform=node --target=node22 --format=esm --external:@aws-sdk/* --outfile=lambda-dist/index.mjs",
+    "build:lambda": "esbuild backend/src/shared/lambdaEntry.ts --bundle --platform=node --target=node22 --format=esm --external:@aws-sdk/* --outfile=lambda-dist/index.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"
