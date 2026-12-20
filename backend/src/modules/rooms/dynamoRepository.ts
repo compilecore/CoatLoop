@@ -1,5 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import type { Invite, Member, Room, RoomsRepository } from './types';
 
 /** Atomic writes protect room capacity, membership and phase against concurrent requests. */
@@ -41,7 +41,19 @@ export function createDynamoRoomsRepository(tableName: string, client = DynamoDB
     },
     async saveWishlist(roomId, userId, wishlist) {
       try {
-        await client.send(new UpdateCommand({ TableName: tableName, Key: key(roomId, `MEMBER#${userId}`), UpdateExpression: 'SET wishlist = :wish', ConditionExpression: '#status = :active', ExpressionAttributeNames: { '#status': 'status' }, ExpressionAttributeValues: { ':wish': wishlist, ':active': 'ACTIVE' } })); return true;
+        // A draw must not commit from a stale wishlist snapshot. Both the
+        // membership write and META version bump therefore succeed or fail together.
+        await client.send(new TransactWriteCommand({ TransactItems: [
+          { Update: { TableName: tableName, Key: key(roomId, 'META'),
+            UpdateExpression: 'SET #version = #version + :one',
+            ConditionExpression: '#phase = :lobby AND attribute_exists(#version)',
+            ExpressionAttributeNames: { '#phase': 'phase', '#version': 'version' },
+            ExpressionAttributeValues: { ':lobby': 'LOBBY', ':one': 1 } } },
+          { Update: { TableName: tableName, Key: key(roomId, `MEMBER#${userId}`),
+            UpdateExpression: 'SET wishlist = :wish', ConditionExpression: '#status = :active',
+            ExpressionAttributeNames: { '#status': 'status' },
+            ExpressionAttributeValues: { ':wish': wishlist, ':active': 'ACTIVE' } } },
+        ] })); return true;
       } catch (err) { if (conditional(err)) return false; throw err; }
     },
     async dropLobbyMember(roomId, hostId, memberId) {
