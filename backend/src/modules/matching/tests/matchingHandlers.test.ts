@@ -8,7 +8,7 @@ import type { MatchingRepository } from '../repositories/matchingRepository';
 import { FOUR_MEMBERS, HOST_USER_ID, ROOM_ID, createMatchingHarness } from './fixtures';
 
 describe('Matching HTTP handlers — validation, status codes & privacy', () => {
-  it('validates request shapes and enforces auth/role ignoring fake body privileges', async () => {
+  it('enforces auth/role, deprecates saveExclusions with 410, and exposes safe DTOs', async () => {
     const { service } = createMatchingHarness({ members: FOUR_MEMBERS });
 
     expect(
@@ -20,14 +20,16 @@ describe('Matching HTTP handlers — validation, status codes & privacy', () => 
       ).statusCode
     ).toBe(401);
 
-    expect(
-      (
-        await saveExclusionsHandler(
-          { auth: { userId: 'u-ananya' }, roomId: ROOM_ID, body: { excludedUserIds: [123] } },
-          service
-        )
-      ).statusCode
-    ).toBe(400);
+    const deprecatedRes = await saveExclusionsHandler(
+      { auth: { userId: 'u-ananya' }, roomId: ROOM_ID, body: { excludedUserIds: ['u-bharat'] } },
+      service
+    );
+    expect(deprecatedRes.statusCode).toBe(410);
+    expect(deprecatedRes.body).toEqual({
+      success: false,
+      code: 'PERSONAL_EXCLUSIONS_DISABLED',
+      message: 'Personal exclusions are no longer supported.',
+    });
 
     // Non-host passing fake host flags in body is still rejected by startDrawHandler/service.
     const fakeHostDraw = await startDrawHandler(
@@ -107,6 +109,34 @@ describe('Matching HTTP handlers — validation, status codes & privacy', () => 
     expect(repairBody).not.toHaveProperty('assignments');
     expect(repairBody).not.toHaveProperty('newAssignmentIds');
     expect(repairBody).not.toHaveProperty('supersededAssignmentIds');
+  });
+
+  it('returns 409 WISHLISTS_PENDING with readiness counts and no private wishlist content or names', async () => {
+    const { service } = createMatchingHarness({
+      members: FOUR_MEMBERS.map((m) =>
+        m.userId === 'u-bharat' || m.userId === 'u-dev'
+          ? { ...m, wishlist: null, rawWishlist: [] }
+          : m
+      ),
+    });
+
+    const res = await startDrawHandler(
+      { auth: { userId: HOST_USER_ID }, roomId: ROOM_ID },
+      service
+    );
+    expect(res.statusCode).toBe(409);
+    expect(res.body).toEqual({
+      success: false,
+      code: 'WISHLISTS_PENDING',
+      message: 'Waiting for 2 participants to complete their wishlists.',
+      readyCount: 2,
+      totalCount: 4,
+      pendingCount: 2,
+    });
+    const serialized = JSON.stringify(res.body);
+    expect(serialized).not.toContain('Bharat');
+    expect(serialized).not.toContain('Dev');
+    expect(serialized).not.toContain('Books');
   });
 
   it('catches unexpected repository errors and returns safe 500 without stack traces', async () => {

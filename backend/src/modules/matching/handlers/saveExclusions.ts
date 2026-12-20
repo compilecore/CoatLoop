@@ -8,11 +8,7 @@ export interface ApiResult<T = unknown> {
 export interface SaveExclusionsRequest {
   auth: AuthContext | null | undefined;
   roomId: string;
-  body: unknown;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  body?: unknown;
 }
 
 function mapResult<T>(result: ServiceResult<T>): ApiResult {
@@ -31,8 +27,8 @@ function mapResult<T>(result: ServiceResult<T>): ApiResult {
 }
 
 /**
- * PUT /rooms/{id}/me/exclusions
- * Acting user always comes from trusted `request.auth`, never the request body.
+ * PUT /rooms/{id}/me/exclusions (Deprecated)
+ * Preserves authentication checks and returns 410 Gone without writing to DynamoDB.
  */
 export async function saveExclusionsHandler(
   request: SaveExclusionsRequest,
@@ -46,37 +42,9 @@ export async function saveExclusionsHandler(
       };
     }
 
-    if (!isPlainObject(request.body) || !Array.isArray(request.body.excludedUserIds)) {
-      return {
-        statusCode: 400,
-        body: {
-          success: false,
-          code: 'INVALID_REQUEST_BODY',
-          message: 'Request body must include an excludedUserIds string array.',
-        },
-      };
-    }
-
-    const rawIds = request.body.excludedUserIds;
-    const excludedUserIds: string[] = [];
-    for (const item of rawIds) {
-      if (typeof item !== 'string') {
-        return {
-          statusCode: 400,
-          body: {
-            success: false,
-            code: 'INVALID_REQUEST_BODY',
-            message: 'Every entry in excludedUserIds must be a string.',
-          },
-        };
-      }
-      excludedUserIds.push(item);
-    }
-
     const result = await service.saveExclusions({
       auth: request.auth,
       roomId: request.roomId,
-      excludedUserIds,
     });
 
     return mapResult(result);

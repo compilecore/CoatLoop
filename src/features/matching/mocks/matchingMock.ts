@@ -17,8 +17,6 @@ export const MOCK_MEMBERS: readonly MatchingMember[] = [
   { userId: 'user-dev', displayName: 'Dev', status: 'DROPPED' },
 ];
 
-export const MOCK_INITIAL_EXCLUSIONS: readonly string[] = ['user-rohan'];
-
 export const MOCK_ASSIGNMENT: RecipientAssignment = {
   assignmentId: 'mock-assign-meera-alex',
   giverId: MOCK_CURRENT_USER.userId,
@@ -52,7 +50,6 @@ export const MOCK_REPAIR_OUTCOMES: Readonly<Record<RepairOutcome['kind'], Repair
   },
   impossible: {
     kind: 'impossible',
-    reason:
-      'No valid reassignment exists without violating an exclusion. Ask the group to review preferences before trying again.',
+    reason: 'No valid reassignment exists for the remaining active participants.',
   },
 };

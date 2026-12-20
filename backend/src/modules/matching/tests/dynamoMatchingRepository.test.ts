@@ -11,6 +11,7 @@ import {
   cardSortKey,
   exclusionsSortKey,
   incomingAssignmentSortKey,
+  isWishlistReady,
   memberSortKey,
   normalizeWishlist,
   outgoingAssignmentSortKey,
@@ -50,6 +51,18 @@ describe('dynamoMappers & configuration guards', () => {
     expect(normalizeWishlist(['   '])).toBeNull();
     expect(normalizeWishlist(null)).toBeNull();
     expect(normalizeWishlist(undefined)).toBeNull();
+
+    expect(isWishlistReady(['Books'])).toBe(true);
+    expect(isWishlistReady(['', 'Tea'])).toBe(true);
+    expect(isWishlistReady('Books, Dark chocolate')).toBe(true);
+    expect(isWishlistReady(null)).toBe(false);
+    expect(isWishlistReady(undefined)).toBe(false);
+    expect(isWishlistReady([])).toBe(false);
+    expect(isWishlistReady([''])).toBe(false);
+    expect(isWishlistReady(['   '])).toBe(false);
+    expect(isWishlistReady('')).toBe(false);
+    expect(isWishlistReady('   ')).toBe(false);
+    expect(isWishlistReady(123)).toBe(false);
   });
 
   it('requires a configured TABLE_NAME and never falls back silently', () => {
@@ -150,11 +163,13 @@ describe('DynamoDBMatchingRepository — read operations & composer compatibilit
       userId: 'u-1',
       displayName: 'Ananya',
       wishlist: 'Books, Dark chocolate',
+      rawWishlist: ['Books', 'Dark chocolate'],
       status: 'ACTIVE',
     });
 
     const mEmpty = await repo.getMember('room-1', 'u-empty');
     expect(mEmpty?.wishlist).toBeNull();
+    expect(mEmpty?.rawWishlist).toEqual([]);
 
     await expect(repo.getMember('room-1', 'u-bad')).rejects.toMatchObject({
       name: 'MatchingRepositoryError',
@@ -331,6 +346,55 @@ describe('DynamoDBMatchingRepository — read operations & composer compatibilit
     expect(firstQuery.input.ProjectionExpression).not.toContain('letter');
     expect(firstQuery.input.ProjectionExpression).not.toContain('photoKey');
     expect(firstQuery.input.ProjectionExpression).not.toContain('audioKey');
+  });
+
+  it('ignores malformed legacy EXCL# items safely during getMatchingSnapshot', async () => {
+    const { client } = createMockDocClient(async (cmd) => {
+      if (cmd instanceof QueryCommand) {
+        return {
+          Items: [
+            {
+              PK: 'ROOM#room-1',
+              SK: 'META',
+              roomId: 'room-1',
+              hostId: 'u-1',
+              phase: 'LOBBY',
+              version: 1,
+              revealAt: '2026-12-25T18:00:00.000Z',
+            },
+            {
+              PK: 'ROOM#room-1',
+              SK: 'MEMBER#u-1',
+              userId: 'u-1',
+              displayName: 'Ananya',
+              wishlist: ['Books'],
+              status: 'ACTIVE',
+            },
+            {
+              PK: 'ROOM#room-1',
+              SK: 'MEMBER#u-2',
+              userId: 'u-2',
+              displayName: 'Bharat',
+              wishlist: ['Coffee'],
+              status: 'ACTIVE',
+            },
+            {
+              PK: 'ROOM#room-1',
+              SK: 'EXCL#u-1',
+              giverId: 'u-1',
+              excludedUserIds: 'legacy-corrupted-shape',
+            },
+          ],
+        };
+      }
+      return {};
+    });
+
+    const repo = new DynamoDBMatchingRepository({ tableName: 'MemoryExchangeTable', client });
+    const snapshot = await repo.getMatchingSnapshot('room-1');
+    expect(snapshot).not.toBeNull();
+    expect(snapshot?.members).toHaveLength(2);
+    expect(snapshot?.exclusions.size).toBe(0);
   });
 
   it('distinguishes AWS access denied / throttling / validation errors from conditional conflicts', async () => {

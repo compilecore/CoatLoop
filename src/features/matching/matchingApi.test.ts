@@ -19,13 +19,28 @@ describe('matching client', () => {
       headers: { Authorization: 'Bearer test-token' }, method: 'GET',
     }));
   });
-  it('sends exclusions and the host draw without user or role overrides', async () => {
+  it('starts the host draw without user, role, or exclusion overrides', async () => {
     const send = vi.fn(async () => Response.json({success: true}));
     vi.stubGlobal('fetch', send);
-    await api.save(['u']);
+    expect('save' in api).toBe(false);
     await api.draw();
-    expect(send).toHaveBeenCalledWith(expect.stringMatching(/me\/exclusions$/), expect.objectContaining({method:'PUT', body:'{"excludedUserIds":["u"]}'}));
     expect(send).toHaveBeenCalledWith(expect.stringMatching(/\/draw$/), expect.objectContaining({method:'POST', body:undefined}));
+  });
+  it('surfaces WISHLISTS_PENDING with the safe backend message', async () => {
+    const send = vi.fn(async () => Response.json({
+      success: false,
+      code: 'WISHLISTS_PENDING',
+      message: 'Waiting for 2 participants to complete their wishlists.',
+      readyCount: 3,
+      totalCount: 5,
+      pendingCount: 2,
+    }, { status: 409 }));
+    vi.stubGlobal('fetch', send);
+    await expect(api.draw()).rejects.toMatchObject({
+      status: 409,
+      code: 'WISHLISTS_PENDING',
+      message: 'Waiting for 2 participants to complete their wishlists.',
+    });
   });
   it('sends the room version and surfaces consent without retrying', async () => {
     const send = vi.fn(async () => Response.json({code:'SEALED_CONSENT_REQUIRED'}, { status:409 }));

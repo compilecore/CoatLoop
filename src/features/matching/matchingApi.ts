@@ -32,6 +32,7 @@ export function matchingApi(base: string, roomId: string, token: () => Promise<s
       const code = data?.code ?? 'REQUEST_FAILED';
       throw new MatchingError(response.status, code,
         code === 'SEALED_CONSENT_REQUIRED' ? 'A sealed gift needs its author’s consent. No assignments changed.'
+        : code === 'WISHLISTS_PENDING' ? (data?.message || 'Waiting for participants to complete their wishlists.')
         : response.status === 401 ? 'Your session expired. Sign in again.'
         : response.status >= 500 ? 'The server could not complete the request. Refresh to check the room.'
         : data?.message || 'Could not complete the request. Refresh the room.');
@@ -41,7 +42,6 @@ export function matchingApi(base: string, roomId: string, token: () => Promise<s
   }
   return {
     status: () => request<Status>('status'),
-    save: (excludedUserIds: string[]) => request('me/exclusions', 'PUT', { excludedUserIds }),
     draw: () => request('draw', 'POST'),
     mine: async () => {
       const d = await request<Draw>('me/draw');

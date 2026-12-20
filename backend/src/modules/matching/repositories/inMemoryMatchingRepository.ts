@@ -1,3 +1,4 @@
+import { normalizeWishlist } from './dynamoMappers';
 import type { Exclusions, RoomPhase, UserId } from '../types';
 import type {
   AssignmentRecord,
@@ -27,7 +28,10 @@ function cloneRoom(room: MatchingRoom): MatchingRoom {
 }
 
 function cloneMember(member: MatchingMember): MatchingMember {
-  return { ...member };
+  return {
+    ...member,
+    ...(member.rawWishlist !== undefined ? { rawWishlist: member.rawWishlist.slice() } : {}),
+  };
 }
 
 function cloneAssignment(record: AssignmentRecord): AssignmentRecord {
@@ -54,6 +58,14 @@ function compareStrings(a: string, b: string): number {
   return 0;
 }
 
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function sameIdSet(actual: Iterable<string>, expected: readonly string[]): boolean {
   const actualSorted = Array.from(new Set(actual)).sort(compareStrings);
   const expectedSorted = Array.from(new Set(expected)).sort(compareStrings);
@@ -61,33 +73,6 @@ function sameIdSet(actual: Iterable<string>, expected: readonly string[]): boole
   for (let i = 0; i < actualSorted.length; i += 1) {
     if (actualSorted[i] !== expectedSorted[i]) return false;
   }
-  return true;
-}
-
-function sameExclusions(
-  actual: ReadonlyMap<UserId, ReadonlySet<UserId>>,
-  expected: Exclusions
-): boolean {
-  const actualNonEmpty = Array.from(actual.entries())
-    .filter(([, targets]) => targets.size > 0)
-    .map(([giverId]) => giverId)
-    .sort(compareStrings);
-
-  const expectedNonEmpty = Array.from(expected.entries())
-    .filter(([, targets]) => targets.size > 0)
-    .map(([giverId]) => giverId)
-    .sort(compareStrings);
-
-  if (actualNonEmpty.length !== expectedNonEmpty.length) return false;
-
-  for (let i = 0; i < actualNonEmpty.length; i += 1) {
-    const giverId = actualNonEmpty[i];
-    if (giverId !== expectedNonEmpty[i]) return false;
-    const actualTargets = actual.get(giverId) ?? new Set<UserId>();
-    const expectedTargets = expected.get(giverId) ?? new Set<UserId>();
-    if (!sameIdSet(actualTargets, Array.from(expectedTargets))) return false;
-  }
-
   return true;
 }
 
@@ -283,12 +268,35 @@ export class InMemoryMatchingRepository implements MatchingRepository {
       };
     }
 
-    if (!sameExclusions(state.exclusions, command.expectedExclusions)) {
-      return {
-        ok: false,
-        reason: 'CONFLICT',
-        message: 'Room exclusions changed before draw could commit.',
-      };
+    if (command.expectedMembers !== undefined) {
+      for (const expectedMember of command.expectedMembers) {
+        const current = state.members.get(expectedMember.userId);
+        if (!current || current.status !== 'ACTIVE') {
+          return {
+            ok: false,
+            reason: 'CONFLICT',
+            message: 'Room membership changed before draw could commit.',
+          };
+        }
+        if (current.wishlist !== expectedMember.wishlist) {
+          return {
+            ok: false,
+            reason: 'CONFLICT',
+            message: 'A participant wishlist changed before draw could commit.',
+          };
+        }
+        if (
+          expectedMember.rawWishlist !== undefined &&
+          current.rawWishlist !== undefined &&
+          !sameStringArray(current.rawWishlist, expectedMember.rawWishlist)
+        ) {
+          return {
+            ok: false,
+            reason: 'CONFLICT',
+            message: 'A participant wishlist changed before draw could commit.',
+          };
+        }
+      }
     }
 
     // Build complete replacement maps before mutating room state.
@@ -352,14 +360,6 @@ export class InMemoryMatchingRepository implements MatchingRepository {
         ok: false,
         reason: 'CONFLICT',
         message: 'Room membership changed before repair could commit.',
-      };
-    }
-
-    if (!sameExclusions(state.exclusions, command.expectedExclusions)) {
-      return {
-        ok: false,
-        reason: 'CONFLICT',
-        message: 'Room exclusions changed before repair could commit.',
       };
     }
 
@@ -484,6 +484,34 @@ export class InMemoryMatchingRepository implements MatchingRepository {
     const member = state.members.get(userId);
     if (!member) throw new Error(`Member "${userId}" does not exist in room "${roomId}".`);
     state.members.set(userId, { ...member, status });
+    if (bumpVersion) {
+      state.room = { ...state.room, version: state.room.version + 1 };
+    }
+  }
+
+  /**
+   * Simulates Person 1's `saveWishlist` behavior, which updates MEMBER#.wishlist
+   * without bumping META.version by default.
+   */
+  setMemberWishlist(
+    roomId: string,
+    userId: UserId,
+    wishlist: string | null | readonly string[],
+    bumpVersion = false
+  ): void {
+    const state = this.rooms.get(roomId);
+    if (!state) throw new Error(`Room "${roomId}" does not exist in fixture.`);
+    const member = state.members.get(userId);
+    if (!member) throw new Error(`Member "${userId}" does not exist in room "${roomId}".`);
+
+    const rawWishlist = Array.isArray(wishlist) ? wishlist.slice() : undefined;
+    const normalized = normalizeWishlist(wishlist);
+
+    state.members.set(userId, {
+      ...member,
+      wishlist: normalized,
+      ...(rawWishlist !== undefined ? { rawWishlist } : { rawWishlist: undefined }),
+    });
     if (bumpVersion) {
       state.room = { ...state.room, version: state.room.version + 1 };
     }

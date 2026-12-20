@@ -134,12 +134,8 @@ export async function handleMatchingEvent(
   }
 
   if (routeKey === 'me/exclusions') {
-    const parsed = parseJsonBody(event);
-    if (!parsed.ok) {
-      return errorResponse(400, 'INVALID_JSON', 'Invalid JSON body.');
-    }
     return toResponse(
-      await saveExclusionsHandler({ auth, roomId, body: parsed.value }, resolvedService)
+      await saveExclusionsHandler({ auth, roomId }, resolvedService)
     );
   }
 

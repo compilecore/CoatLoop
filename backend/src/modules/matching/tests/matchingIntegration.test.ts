@@ -6,12 +6,18 @@ import { startDrawHandler } from '../handlers/startDraw';
 import { HOST_USER_ID, ROOM_ID, SIX_MEMBERS, createMatchingHarness } from './fixtures';
 
 describe('Matching end-to-end local application workflow (no AWS)', () => {
-  it('runs the full 16-step lifecycle from LOBBY exclusions through draw, cards, repair, and REVEALED', async () => {
-    // 1. Initialize a room with six fictional participants.
-    const { repo, service } = createMatchingHarness({ members: SIX_MEMBERS });
+  it('runs the full lifecycle from LOBBY wishlists through draw, cards, optimal repair, and REVEALED', async () => {
+    // 1. Initialize a room with six fictional participants and legacy exclusions.
+    const { repo, service } = createMatchingHarness({
+      members: SIX_MEMBERS,
+      exclusions: new Map([
+        ['u-ananya', new Set(['u-claire'])],
+        ['u-dev', new Set(['u-elena'])],
+      ]),
+    });
 
-    // 2. Add directed exclusions.
-    const ex1 = await saveExclusionsHandler(
+    // 2. Deprecated exclusion endpoint returns 410 Gone and writes nothing.
+    const exRes = await saveExclusionsHandler(
       {
         auth: { userId: 'u-ananya' },
         roomId: ROOM_ID,
@@ -19,19 +25,10 @@ describe('Matching end-to-end local application workflow (no AWS)', () => {
       },
       service
     );
-    expect(ex1.statusCode).toBe(200);
+    expect(exRes.statusCode).toBe(410);
+    expect((await repo.getRoom(ROOM_ID))?.version).toBe(1);
 
-    const ex2 = await saveExclusionsHandler(
-      {
-        auth: { userId: 'u-dev' },
-        roomId: ROOM_ID,
-        body: { excludedUserIds: ['u-elena'] },
-      },
-      service
-    );
-    expect(ex2.statusCode).toBe(200);
-
-    // 3. Host starts the draw.
+    // 3. Host starts the draw (all 6 wishlists complete; legacy exclusions ignored).
     const drawRes = await startDrawHandler(
       { auth: { userId: HOST_USER_ID }, roomId: ROOM_ID },
       service
@@ -48,7 +45,6 @@ describe('Matching end-to-end local application workflow (no AWS)', () => {
     expect(drawnRoom?.phase).toBe('DRAWN');
 
     // 5. Each participant retrieves their personal assignment.
-    const initialByGiver = new Map<string, { assignmentId: string; recipientName: string }>();
     for (const member of SIX_MEMBERS) {
       const res = await getMyDrawHandler(
         { auth: { userId: member.userId }, roomId: ROOM_ID },
@@ -61,10 +57,6 @@ describe('Matching end-to-end local application workflow (no AWS)', () => {
         reassigned: boolean;
       };
       expect(data.reassigned).toBe(false);
-      initialByGiver.set(member.userId, {
-        assignmentId: data.assignmentId,
-        recipientName: data.recipient.displayName,
-      });
     }
 
     // 6. Verify all outgoing and incoming mappings are consistent.

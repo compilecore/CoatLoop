@@ -75,6 +75,20 @@ export function normalizeWishlist(raw: unknown): string | null {
   return null;
 }
 
+/**
+ * Returns true when a stored or normalized wishlist contains at least one
+ * non-empty meaningful item after trimming whitespace.
+ */
+export function isWishlistReady(raw: unknown): boolean {
+  if (Array.isArray(raw)) {
+    return raw.some((entry) => typeof entry === 'string' && entry.trim().length > 0);
+  }
+  if (typeof raw === 'string') {
+    return raw.trim().length > 0;
+  }
+  return false;
+}
+
 export function mapDynamoRoom(item: Record<string, unknown>): MatchingRoom | null {
   const { roomId, hostId, phase, version, revealAt } = item;
   if (
@@ -109,10 +123,16 @@ export function mapDynamoMember(item: Record<string, unknown>): MatchingMember |
     return null;
   }
 
+  const rawWishlist =
+    Array.isArray(wishlist) && wishlist.every((entry): entry is string => typeof entry === 'string')
+      ? wishlist.slice()
+      : undefined;
+
   return {
     userId,
     displayName,
     wishlist: normalizeWishlist(wishlist),
+    ...(rawWishlist !== undefined ? { rawWishlist } : {}),
     status,
   };
 }

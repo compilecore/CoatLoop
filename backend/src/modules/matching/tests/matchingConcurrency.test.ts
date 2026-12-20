@@ -72,11 +72,11 @@ describe('Matching concurrency & optimistic locking simulations', () => {
     expect((await repo.getMatchingSnapshot(ROOM_ID))?.assignments).toHaveLength(4);
   });
 
-  it('rejects draw commit when exclusions change concurrently', async () => {
+  it('rejects draw commit when a participant wishlist changes without bumping room version', async () => {
     const repo = setupRoom();
     const wrapped = wrapWithBeforeCommitHook(repo, {
       beforeDraw: () => {
-        repo.setExclusions(ROOM_ID, 'u-ananya', ['u-bharat']);
+        repo.setMemberWishlist(ROOM_ID, 'u-bharat', ['Updated scarf'], false);
       },
     });
     const service = new MatchingService({
@@ -92,7 +92,46 @@ describe('Matching concurrency & optimistic locking simulations', () => {
       expect(result.code).toBe('VERSION_CONFLICT');
     }
     expect((await repo.getRoom(ROOM_ID))?.phase).toBe('LOBBY');
+    expect((await repo.getRoom(ROOM_ID))?.version).toBe(1);
     expect((await repo.getMatchingSnapshot(ROOM_ID))?.assignments).toHaveLength(0);
+  });
+
+  it('rejects draw commit when a participant wishlist is cleared before commit', async () => {
+    const repo = setupRoom();
+    const wrapped = wrapWithBeforeCommitHook(repo, {
+      beforeDraw: () => {
+        repo.setMemberWishlist(ROOM_ID, 'u-claire', [], false);
+      },
+    });
+    const service = new MatchingService({
+      repo: wrapped,
+      generateAssignmentId: createIdCounter(),
+      randomInt: IDENTITY_RANDOM_INT,
+    });
+
+    const result = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.statusCode).toBe(409);
+    expect((await repo.getRoom(ROOM_ID))?.phase).toBe('LOBBY');
+    expect((await repo.getMatchingSnapshot(ROOM_ID))?.assignments).toHaveLength(0);
+  });
+
+  it('does not fail draw when legacy exclusion records exist without version bump', async () => {
+    const repo = setupRoom();
+    const wrapped = wrapWithBeforeCommitHook(repo, {
+      beforeDraw: () => {
+        repo.setExclusions(ROOM_ID, 'u-ananya', ['u-bharat'], false);
+      },
+    });
+    const service = new MatchingService({
+      repo: wrapped,
+      generateAssignmentId: createIdCounter(),
+      randomInt: IDENTITY_RANDOM_INT,
+    });
+
+    const result = await service.startDraw({ auth: { userId: HOST_USER_ID }, roomId: ROOM_ID });
+    expect(result.ok).toBe(true);
+    expect((await repo.getRoom(ROOM_ID))?.phase).toBe('DRAWN');
   });
 
   it('rejects draw commit when a new participant joins concurrently', async () => {
@@ -102,7 +141,8 @@ describe('Matching concurrency & optimistic locking simulations', () => {
         repo.addMember(ROOM_ID, {
           userId: 'u-late',
           displayName: 'Late Joiner',
-          wishlist: null,
+          wishlist: 'Mug',
+          rawWishlist: ['Mug'],
           status: 'ACTIVE',
         });
       },
